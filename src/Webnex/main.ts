@@ -21,7 +21,6 @@ import * as cheerio from "cheerio";
 
 import { WebnexSearchForm } from "./forms";
 import {
-  ALL_RATINGS,
   browseUrl,
   CHAPTERS_PER_PAGE,
   DOMAIN,
@@ -31,7 +30,6 @@ import {
   POPULAR_PERIODS,
   readUrl,
   ROWS,
-  SAFE_RATINGS,
   SEEN_LIMIT,
   seriesUrl,
   SORTS,
@@ -61,8 +59,14 @@ import pbconfig from "./pbconfig";
 import {
   chapterMode,
   hiddenGroups,
+  excludedGenres,
   markOfficial,
   popularPeriod,
+  preferredGroups,
+  ratedSetting,
+  rememberGenres,
+  typeSetting,
+  visibleSectionIds,
   WebnexSettingsForm,
 } from "./settings";
 
@@ -178,6 +182,7 @@ class WebnexExtension implements ExtensionImpl<typeof pbconfig> {
 
     const numbers = [...rows.keys()].sort((left, right) => right - left);
     const hidden = hiddenGroups();
+    const preferred = preferredGroups();
     const perGroup = chapterMode() === "group";
     const entries: Array<{ number: number; source?: ChapterSource }> = [];
 
@@ -194,7 +199,7 @@ class WebnexExtension implements ExtensionImpl<typeof pbconfig> {
         continue;
       }
 
-      const available = this.visible(sources.get(number)!, hidden);
+      const available = this.visible(sources.get(number)!, hidden, preferred);
 
       for (const source of perGroup ? available : available.slice(0, 1)) {
         entries.push({ number, source });
@@ -223,9 +228,19 @@ class WebnexExtension implements ExtensionImpl<typeof pbconfig> {
     });
   }
 
-  // A publisher's own upload first, then whichever the readers liked most.
-  private visible(sources: ChapterSource[], hidden: Set<string>): ChapterSource[] {
+  // A preferred group first, in the order they were listed, then an upload
+  // the site has not flagged, then whichever the readers liked most.
+  private visible(
+    sources: ChapterSource[],
+    hidden: Set<string>,
+    preferred: string[],
+  ): ChapterSource[] {
     const seen = new Set<string>();
+    const rank = (source: ChapterSource): number => {
+      const index = preferred.indexOf(source.group.toLowerCase());
+
+      return index === -1 ? preferred.length : index;
+    };
 
     return sources
       .filter((source) => {
@@ -241,7 +256,8 @@ class WebnexExtension implements ExtensionImpl<typeof pbconfig> {
       })
       .sort(
         (left, right) =>
-          Number(right.official) - Number(left.official) ||
+          rank(left) - rank(right) ||
+          Number(left.degraded) - Number(right.degraded) ||
           right.likes - left.likes ||
           left.group.localeCompare(right.group),
       );
@@ -306,9 +322,9 @@ class WebnexExtension implements ExtensionImpl<typeof pbconfig> {
   }
 
   // The site hides erotica and 18+ until each rating is ticked explicitly, so
-  // the default sends the whole set unless the app is hiding adult titles.
+  // every wanted rating is sent, from the setting and the app's adult switch.
   private defaultRated(): string[] {
-    return Application.filterAdultTitles ? SAFE_RATINGS : ALL_RATINGS;
+    return ratedSetting();
   }
 
   private browseQuery(
@@ -325,7 +341,10 @@ class WebnexExtension implements ExtensionImpl<typeof pbconfig> {
     };
 
     add("q", title);
-    filters.kinds?.forEach((kind) => add("kind", kind));
+    // A search names its own types; otherwise the setting narrows the catalog.
+    const kinds: string[] =
+      filters.kinds && filters.kinds.length > 0 ? filters.kinds : typeSetting();
+    kinds.forEach((kind) => add("kind", kind));
     filters.statuses?.forEach((status) => add("status", status));
     filters.demographics?.forEach((demographic) => add("demographic", demographic));
     filters.languages?.forEach((language) => add("language", language));
@@ -339,6 +358,12 @@ class WebnexExtension implements ExtensionImpl<typeof pbconfig> {
     ] as const) {
       for (const [id, mode] of Object.entries(filters[key] ?? {})) {
         add(mode === "excluded" ? `x${prefix}` : prefix, nameOf(id));
+      }
+    }
+
+    for (const id of excludedGenres()) {
+      if (!filters.genres?.[id]) {
+        add("xgenre", nameOf(id));
       }
     }
 
@@ -447,6 +472,7 @@ class WebnexExtension implements ExtensionImpl<typeof pbconfig> {
       }
 
       taxonomyCache = { at: Date.now(), taxonomy };
+      rememberGenres(taxonomy.genres.map((genre) => genre.id));
 
       return taxonomy;
     } catch {
@@ -464,8 +490,9 @@ class WebnexExtension implements ExtensionImpl<typeof pbconfig> {
 
   async getDiscoverSections(): Promise<DiscoverSection[]> {
     const period = POPULAR_PERIODS.find((entry) => entry.id === popularPeriod());
+    const visible = visibleSectionIds();
 
-    return ROWS.map((row) => ({
+    return ROWS.filter((row) => visible.has(row.id)).map((row) => ({
       id: row.id,
       title: row.title,
       type: row.type,
@@ -560,10 +587,12 @@ class WebnexExtension implements ExtensionImpl<typeof pbconfig> {
     };
   }
 
-  // "Ch.86 · Manhwa" wherever the listing names both; a home shelf prints a
+  // "Ch. 86 • Manhwa" wherever the listing names both; a home shelf prints a
   // reader count instead of a chapter, so that is what its cards show.
   private subtitleOf(card: Card): string {
-    return [card.chapterLabel, card.kind ?? card.note].filter(Boolean).join(" · ");
+    const chapter = card.chapterLabel?.replace(/^ch\.?\s*/i, "Ch. ");
+
+    return [chapter, card.kind ?? card.note].filter(Boolean).join(" • ");
   }
 
   private described(cards: Card[]): Card[] {
@@ -584,7 +613,7 @@ class WebnexExtension implements ExtensionImpl<typeof pbconfig> {
     }
 
     if (card.chapterLabel) {
-      items.push({ symbol: "book.closed", text: card.chapterLabel });
+      items.push({ symbol: "book.closed", text: card.chapterLabel.replace(/^ch\.?\s*/i, "Ch. ") });
     }
 
     if (items.length < 2 && card.kind) {

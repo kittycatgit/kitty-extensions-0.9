@@ -508,6 +508,8 @@ export type ChapterSource = {
   group: string;
   official: boolean;
   person: boolean;
+  // The site's own flag on an upload it is not happy with.
+  degraded: boolean;
   likes: number;
   when: string;
 };
@@ -517,6 +519,7 @@ type PayloadSource = {
   name?: string;
   person?: boolean;
   official?: boolean;
+  degraded?: boolean;
   likes?: number;
   time?: string;
 };
@@ -531,6 +534,7 @@ function sourceOf(raw: PayloadSource): ChapterSource | undefined {
         group,
         official: raw.official === true,
         person: raw.person === true,
+        degraded: raw.degraded === true,
         likes: typeof raw.likes === "number" ? raw.likes : 0,
         when: raw.time ?? "",
       }

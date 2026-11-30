@@ -138,11 +138,17 @@ export const CHAPTER_MODES = [
 ];
 
 export const SETTINGS = {
+  rated: "rated",
+  types: "types",
+  excludedGenres: "excludedGenres",
+  sections: "sections",
+  popularPeriod: "popularPeriod",
   chapterMode: "chapterMode",
   hiddenGroups: "hiddenGroups",
   extraHidden: "extraHidden",
+  preferredGroups: "preferredGroups",
+  extraPreferred: "extraPreferred",
   markOfficial: "markOfficial",
-  popularPeriod: "popularPeriod",
 } as const;
 
 export type Row = {
@@ -185,7 +191,7 @@ export const ROWS: Row[] = [
     id: "new",
     title: `New in ${year}`,
     type: DiscoverSectionType.simpleCarousel,
-    source: { kind: "home", heading: "new-heading", match: new RegExp(`new in ${year}`, "i") },
+    source: { kind: "browse", query: `from=${year}` },
   },
   {
     id: "latest",

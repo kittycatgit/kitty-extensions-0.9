@@ -106,14 +106,15 @@ export async function runTests(logger: TestLogger) {
   suite.test("every group that uploaded a chapter is listed", async () => {
     const chapters = suite.state["chapters"] as Chapter[];
     const groups = new Set(
-      chapters.map((chapter) => (chapter.version ?? "").replace(/^\u2713 /, "")),
+      chapters.map((chapter) => (chapter.version ?? "").replace(/^\u2713 /, "").toLowerCase()),
     );
-    expect(groups).to.include.keys("Qi Scans", "Webtoon", "Rizz Fables");
+    // The site merges casing variants of a group, so do not pin one spelling.
+    expect(groups).to.include.keys("qi scans", "webtoon", "rizz fables");
     // The publisher's own upload carries the site's verified badge.
     const official = chapters.filter((chapter) => (chapter.version ?? "").startsWith("\u2713 "));
     expect(official.length, "official uploads").to.be.greaterThan(20);
     for (const chapter of official) {
-      expect(chapter.version).to.match(/^\u2713 WEBTOON$|^\u2713 Webtoon$/);
+      expect(chapter.version).to.match(/^\u2713 webtoon$/i);
     }
     // A chapter several groups uploaded has one row per group, same number.
     const counts = new Map<number, number>();
@@ -322,7 +323,7 @@ export async function runTests(logger: TestLogger) {
     const updates = row.items.filter((item) => item.type === "chapterUpdatesCarouselItem");
     expect(updates.length).to.be.greaterThan(10);
     for (const item of updates) {
-      expect(item.subtitle, item.title).to.match(/^Ch\.?\s*[\d.]+/);
+      expect(item.subtitle, item.title).to.match(/^Ch\. [\d.]+/);
       expect(item.publishDate, item.title).to.be.a("date");
       expect(item.chapterId).to.match(ID);
     }
@@ -335,7 +336,7 @@ export async function runTests(logger: TestLogger) {
       for (const item of row.items) {
         // Both shelves name the type, so the subtitle is "Ch.N \u00b7 Type".
         expect("subtitle" in item && item.subtitle, id).to.match(
-          /^Ch\.?\s*[\d.]+ \u00b7 (Manga|Manhwa|Manhua)$/,
+          /^Ch\. [\d.]+ \u2022 (Manga|Manhwa|Manhua)$/,
         );
       }
     }
@@ -450,6 +451,126 @@ export async function runTests(logger: TestLogger) {
       expect(requests, "home page requests").to.be.at.most(2);
     } finally {
       Application.scheduleRequest = inner;
+    }
+  });
+
+  suite.test("one per chapter avoids an upload the site flagged", async () => {
+    Application.setState("chapter", "chapterMode");
+    try {
+      const manga = await Webnex.getMangaDetails("the-mad-dog-of-the-duke-s-estate-rqivd0jcja");
+      const chapters = await Webnex.getChapters(manga);
+      // The site serves 36 and 48 from a Tapas upload it marks degraded.
+      for (const number of [36, 48]) {
+        const chapter = chapters.find((entry) => entry.chapNum === number);
+        expect(chapter, `chapter ${number}`).to.exist;
+        expect(chapter!.version, `chapter ${number}`).not.to.match(/Tapas/);
+      }
+    } finally {
+      Application.setState("group", "chapterMode");
+    }
+  });
+
+  suite.test("preferred groups decide the pick, in list order", async () => {
+    Application.setState("chapter", "chapterMode");
+    try {
+      const manga = await Webnex.getMangaDetails("the-mad-dog-of-the-duke-s-estate-rqivd0jcja");
+      const counts: Record<string, { thunder: number; vortex: number }> = {};
+
+      for (const order of ["Thunder Scans, Vortex Scans", "Vortex Scans, Thunder Scans"]) {
+        Application.setState(order, "extraPreferred");
+        const chapters = await Webnex.getChapters(manga);
+        counts[order] = {
+          thunder: chapters.filter((entry) => entry.version === "Thunder Scans").length,
+          vortex: chapters.filter((entry) => entry.version === "Vortex Scans").length,
+        };
+      }
+
+      expect(counts["Thunder Scans, Vortex Scans"]!.thunder).to.be.greaterThan(
+        counts["Thunder Scans, Vortex Scans"]!.vortex,
+      );
+      expect(counts["Vortex Scans, Thunder Scans"]!.vortex).to.be.greaterThan(
+        counts["Vortex Scans, Thunder Scans"]!.thunder,
+      );
+    } finally {
+      Application.setState("", "extraPreferred");
+      Application.setState("group", "chapterMode");
+    }
+  });
+
+  suite.test("hiding a group beats preferring it", async () => {
+    Application.setState("Qi Scans", "extraPreferred");
+    Application.setState(["Qi Scans"], "hiddenGroups");
+    try {
+      const manga = await Webnex.getMangaDetails("the-mad-dog-of-the-duke-s-estate-rqivd0jcja");
+      const chapters = await Webnex.getChapters(manga);
+      expect(chapters.map((entry) => entry.version)).not.to.include("Qi Scans");
+    } finally {
+      Application.setState("", "extraPreferred");
+      Application.setState([], "hiddenGroups");
+    }
+  });
+
+  suite.test("turning sections off removes them from discover", async () => {
+    Application.setState(["trending", "latest", "sources"], "sections");
+    try {
+      const picked = await Webnex.getDiscoverSections();
+      expect(picked.map((section) => section.id)).to.deep.equal(["trending", "latest", "sources"]);
+    } finally {
+      Application.setState([], "sections");
+    }
+  });
+
+  suite.test("a gapped rating set hides the shelves that cannot be filtered", async () => {
+    Application.setState(["safe", "pornographic"], "rated");
+    try {
+      const ids = (await Webnex.getDiscoverSections()).map((section) => section.id);
+      // These come off the home page, which takes no rating filter at all.
+      for (const hidden of ["trending", "popular", "favourites", "latest", "finished", "added"]) {
+        expect(ids, hidden).not.to.include(hidden);
+      }
+      // Browse can match any set exactly, and a chip row lists no titles.
+      for (const kept of ["new", "kinds", "sources", "genres"]) {
+        expect(ids, kept).to.include(kept);
+      }
+    } finally {
+      Application.setState([], "rated");
+    }
+
+    Application.setState(["safe", "suggestive"], "rated");
+    try {
+      expect((await Webnex.getDiscoverSections()).length).to.equal(10);
+    } finally {
+      Application.setState([], "rated");
+    }
+  });
+
+  suite.test("the Types setting narrows browse", async () => {
+    Application.setState(["manhua"], "types");
+    try {
+      const results = await Webnex.getSearchResults({ title: "" }, undefined, undefined);
+      expect(results.items.length).to.be.greaterThan(5);
+      const manga = await Webnex.getMangaDetails(results.items[0]!.mangaId);
+      expect(manga.mangaInfo.additionalInfo?.["Type"]).to.equal("Manhua");
+    } finally {
+      Application.setState([], "types");
+    }
+  });
+
+  suite.test("excluded genres really leave the listing", async () => {
+    Application.setState(["Romance", "Fantasy"], "excludedGenres");
+    try {
+      const results = await Webnex.getSearchResults({ title: "" }, undefined, undefined);
+      expect(results.items).not.to.be.empty;
+      // A page is always 36 cards, so the titles have to be checked themselves.
+      for (const item of results.items.slice(0, 6)) {
+        const manga = await Webnex.getMangaDetails(item.mangaId);
+        const titles = (manga.mangaInfo.tagGroups ?? [])
+          .flatMap((group) => group.tags)
+          .map((tag) => tag.title);
+        expect(titles, item.mangaId).not.to.include.members(["Romance", "Fantasy"]);
+      }
+    } finally {
+      Application.setState([], "excludedGenres");
     }
   });
 
