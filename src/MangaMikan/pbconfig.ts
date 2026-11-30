@@ -6,7 +6,7 @@ import { ContentRating, SourceIntents, type ExtensionInfo } from "@paperback/typ
 const pbConfig = {
   name: "MangaMikan",
   description: "Extension that pulls content from mangamikan.com.",
-  version: "3.0.0",
+  version: "4.0.0",
   icon: "icon.png",
   language: "en",
   contentRating: ContentRating.MATURE as ContentRating,

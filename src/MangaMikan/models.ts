@@ -19,7 +19,9 @@ export type MikanSpotlight = {
   slug: string;
   title: string;
   cover: string;
-  meta?: string;
+  status?: string;
+  genres?: string[];
+  chapters?: string;
   summary?: string;
 };
 

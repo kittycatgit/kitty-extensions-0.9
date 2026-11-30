@@ -77,14 +77,26 @@ export function parseSpotlight(html: string): MikanSpotlight[] {
   return $("section.spotlight article.spotlight__slide")
     .map((_, el) => {
       const slide = $(el);
-      const meta = slide.find("p.spotlight__meta").text().trim();
+      // The slide prints "Ongoing · Comedy · Drama · Romance · 92 ch" as one
+      // line; split it so the carousel can show a little of it, not all of it.
+      const parts = slide
+        .find("p.spotlight__meta")
+        .text()
+        .split("·")
+        .map((part) => part.trim())
+        .filter(Boolean);
+      const status = parts.find((part) => /^(ongoing|completed|hiatus|cancelled)$/i.test(part));
+      const chapters = parts.find((part) => /ch\.?$/i.test(part));
+      const genres = parts.filter((part) => part !== status && part !== chapters);
       const summary = slide.find("p.spotlight__summary").text().trim();
 
       return {
         slug: lastSegment(slide.find("a.spotlight__cover").attr("href")),
         title: slide.find("h2").text().trim(),
         cover: absolute(slide.find("a.spotlight__cover img").attr("src")),
-        ...(meta ? { meta } : {}),
+        ...(status ? { status } : {}),
+        ...(genres.length > 0 ? { genres } : {}),
+        ...(chapters ? { chapters } : {}),
         ...(summary ? { summary } : {}),
       };
     })

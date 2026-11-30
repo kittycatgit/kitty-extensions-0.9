@@ -56,7 +56,33 @@ const RAILS: Record<string, { sort: string; status?: string }> = {
 
 type ListingOptions = { q?: string; sort?: string; genre?: string; status?: string };
 
-export class MangaMikanExtension implements ExtensionImpl<typeof pbConfig> {
+export type InfoItem = { symbol: string; text: string };
+
+// The carousel takes two at most, so show the chapter count and no more than
+// two genres rather than the site's whole meta line.
+function infoItems(slide: MikanSpotlight): [InfoItem] | [InfoItem, InfoItem] | undefined {
+  const items: InfoItem[] = [];
+
+  if (slide.chapters) {
+    items.push({ symbol: "book.closed", text: slide.chapters });
+  }
+
+  if (slide.genres && slide.genres.length > 0) {
+    items.push({ symbol: "tag", text: slide.genres.slice(0, 2).join(", ") });
+  }
+
+  if (items.length === 0 && slide.status) {
+    items.push({ symbol: "clock", text: slide.status });
+  }
+
+  if (items.length === 0) {
+    return undefined;
+  }
+
+  return items.length === 1 ? [items[0]!] : [items[0]!, items[1]!];
+}
+
+class MangaMikanExtension implements ExtensionImpl<typeof pbConfig> {
   private readonly cookieStorage = new CookieStorageInterceptor({ storage: "stateManager" });
 
   // Kept on the instance: the app only holds interceptors weakly.
@@ -271,7 +297,7 @@ export class MangaMikanExtension implements ExtensionImpl<typeof pbConfig> {
           title: slide.title,
           imageUrl: cover(slide.cover),
           contentRating: ContentRating.MATURE,
-          ...(slide.meta ? { supertitle: slide.meta } : {}),
+          ...(infoItems(slide) ? { infoItems: infoItems(slide)! } : {}),
           ...(slide.summary ? { summary: slide.summary } : {}),
         })),
         metadata: { completed: true },
