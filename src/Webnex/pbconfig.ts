@@ -7,7 +7,7 @@ import { ContentRating, SourceIntents } from "@paperback/types";
 export default {
   name: "Webnex",
   description: "Extension that pulls content from webnex.cc.",
-  version: "4.0.0",
+  version: "5.0.0",
   icon: "icon.png",
   language: "en",
   contentRating: ContentRating.ADULT,
@@ -16,6 +16,7 @@ export default {
     SourceIntents.SEARCH_RESULT_PROVIDING,
     SourceIntents.DISCOVER_SECTION_PROVIDING,
     SourceIntents.CLOUDFLARE_BYPASS_PROVIDING,
+    SourceIntents.SETTINGS_FORM_PROVIDING,
   ],
   badges: [],
   developers: [

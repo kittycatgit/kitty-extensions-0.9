@@ -15,11 +15,13 @@ import {
 } from "@paperback/types";
 
 import {
+  CHAPTER_PRESETS,
   DEMOGRAPHICS,
   KINDS,
   LANGUAGES,
   RATINGS,
   STATUSES,
+  YEAR_PRESETS,
   type TriState,
   type WebnexMetadata,
 } from "./models";
@@ -35,18 +37,18 @@ export class WebnexSearchForm extends AdvancedSearchForm {
   constructor(
     metadata: WebnexMetadata | undefined,
     taxonomy: Taxonomy | undefined,
-    rating: string,
+    rated: string[],
   ) {
     super();
     this.taxonomy = taxonomy;
-    this.state = { rating, ...metadata };
+    this.state = { rated, ...metadata };
   }
 
   private multi(
     id: string,
     title: string,
     options: Option[],
-    key: "kinds" | "statuses" | "demographics" | "languages",
+    key: "kinds" | "statuses" | "demographics" | "languages" | "rated",
   ): FormItemElement<unknown> {
     return SelectRow(id, {
       title,
@@ -85,13 +87,69 @@ export class WebnexSearchForm extends AdvancedSearchForm {
   private input(
     id: string,
     title: string,
-    key: "from" | "to" | "chapters" | "author" | "artist",
+    key: "from" | "to" | "chapters" | "author" | "artist" | "studio",
   ): FormItemElement<unknown> {
     return InputRow(id, {
       title,
       value: this.state[key] ?? "",
       onValueChange: closureSelector(this, id, async (value: string) => {
         this.state[key] = value.trim();
+      }),
+    });
+  }
+
+  // The site's year buttons only fill the from/to pair, so the preset is a
+  // shortcut into those two fields rather than a filter of its own.
+  private yearPreset(): FormItemElement<unknown> {
+    const current =
+      YEAR_PRESETS.find(
+        (preset) =>
+          preset.id !== "" &&
+          preset.from === (this.state.from ?? "") &&
+          preset.to === (this.state.to ?? ""),
+      )?.id ?? "";
+
+    return SelectRow("yearPreset", {
+      title: "Release year",
+      layout: "flow",
+      value: [current],
+      items: YEAR_PRESETS.map((preset) => ({ id: preset.id, title: preset.title })),
+      minItemCount: 1,
+      maxItemCount: 1,
+      onValueChange: closureSelector(this, "yearPreset", async (value: string[]) => {
+        const preset = YEAR_PRESETS.find((entry) => entry.id === (value[0] ?? ""));
+
+        if (preset) {
+          this.state.from = preset.from;
+          this.state.to = preset.to;
+        }
+
+        this.reloadForm();
+      }),
+    });
+  }
+
+  private chapterPreset(): FormItemElement<unknown> {
+    const current =
+      CHAPTER_PRESETS.find(
+        (preset) => preset.id !== "" && preset.chapters === (this.state.chapters ?? ""),
+      )?.id ?? "";
+
+    return SelectRow("chapterPreset", {
+      title: "Chapters",
+      layout: "flow",
+      value: [current],
+      items: CHAPTER_PRESETS.map((preset) => ({ id: preset.id, title: preset.title })),
+      minItemCount: 1,
+      maxItemCount: 1,
+      onValueChange: closureSelector(this, "chapterPreset", async (value: string[]) => {
+        const preset = CHAPTER_PRESETS.find((entry) => entry.id === (value[0] ?? ""));
+
+        if (preset) {
+          this.state.chapters = preset.chapters;
+        }
+
+        this.reloadForm();
       }),
     });
   }
@@ -110,22 +168,9 @@ export class WebnexSearchForm extends AdvancedSearchForm {
         {
           id: "rating",
           header: "Content rating",
-          footer: "Results include everything up to the chosen rating.",
+          footer: "Each ticked rating is included.",
         },
-        [
-          SelectRow("rating", {
-            title: "Up to",
-            layout: "flow",
-            value: this.state.rating ? [this.state.rating] : [],
-            items: RATINGS,
-            minItemCount: 1,
-            maxItemCount: 1,
-            onValueChange: closureSelector(this, "rating", async (value: string[]) => {
-              this.state.rating = value[0];
-              this.reloadForm();
-            }),
-          }),
-        ],
+        [this.multi("rated", "Include", RATINGS, "rated")],
       ),
       Section(
         {
@@ -150,12 +195,19 @@ export class WebnexSearchForm extends AdvancedSearchForm {
             ]
           : [LabelRow("unavailable", { title: "Genres could not be loaded" })],
       ),
-      Section({ id: "details", header: "Details" }, [
+      Section({ id: "years", header: "Release year" }, [
+        this.yearPreset(),
         this.input("from", "Year from", "from"),
         this.input("to", "Year to", "to"),
+      ]),
+      Section({ id: "length", header: "Length" }, [
+        this.chapterPreset(),
         this.input("chapters", "Minimum chapters", "chapters"),
+      ]),
+      Section({ id: "credits", header: "Author, artist or studio" }, [
         this.input("author", "Author", "author"),
         this.input("artist", "Artist", "artist"),
+        this.input("studio", "Studio", "studio"),
       ]),
     ];
   }
@@ -164,7 +216,7 @@ export class WebnexSearchForm extends AdvancedSearchForm {
     // An explicit undefined cannot cross the bridge, so omit empty keys.
     const metadata: WebnexMetadata = {};
 
-    for (const key of ["kinds", "statuses", "demographics", "languages"] as const) {
+    for (const key of ["kinds", "statuses", "demographics", "languages", "rated"] as const) {
       const value = this.state[key];
 
       if (value && value.length > 0) {
@@ -180,7 +232,7 @@ export class WebnexSearchForm extends AdvancedSearchForm {
       }
     }
 
-    for (const key of ["rating", "from", "to", "chapters", "author", "artist"] as const) {
+    for (const key of ["from", "to", "chapters", "author", "artist", "studio"] as const) {
       const value = this.state[key];
 
       if (value) {

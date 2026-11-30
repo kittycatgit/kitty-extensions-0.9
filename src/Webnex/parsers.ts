@@ -11,11 +11,18 @@ import {
 import type { Cheerio, CheerioAPI } from "cheerio";
 import type { Element } from "domhandler";
 
-import { CHAPTERS_PER_PAGE, DOMAIN, seriesUrl } from "./models";
+import { CHAPTERS_PER_PAGE, DOMAIN, KINDS, seriesUrl } from "./models";
 
 // An empty imageUrl empties the whole row, so point coverless titles at a path
 // the host will not serve and let the app draw its placeholder.
 const MISSING_COVER = `${DOMAIN}/apple-icon.png`;
+
+const KIND_NAMES = new Set(KINDS.map((kind) => kind.title.toLowerCase()));
+
+const CHAPTER_LABEL = /^ch\.?\s*[\d.]+/i;
+
+// A selector no markup can match, for a typed empty selection.
+const NOTHING = "webnex-no-such-element";
 
 // Genre and tag names carry spaces and apostrophes, which ids may not; percent
 // encoding is reversible and only uses characters the bridge accepts.
@@ -79,7 +86,113 @@ function cover($: CheerioAPI, element: Element): string {
   return src ? absolute(src) : MISSING_COVER;
 }
 
-export type Card = SearchResultItem & { chapterId?: string; rank?: number };
+export type Card = SearchResultItem & {
+  chapterId?: string;
+  rank?: number;
+  // "Manhwa", when the markup names it; home shelves do not.
+  kind?: string;
+  // "Ch.86", kept apart from the timestamp so a subtitle can be composed.
+  chapterLabel?: string;
+  when?: string;
+  publishDate?: Date;
+  // Whatever else the card prints, which on a home shelf is "90 readers".
+  note?: string;
+};
+
+const UNITS: Record<string, number> = {
+  s: 1000,
+  m: 60 * 1000,
+  h: 60 * 60 * 1000,
+  d: 24 * 60 * 60 * 1000,
+  w: 7 * 24 * 60 * 60 * 1000,
+  mo: 30 * 24 * 60 * 60 * 1000,
+  y: 365 * 24 * 60 * 60 * 1000,
+};
+
+// The latest shelf and a chapter's alternate uploads print "2d ago" and no
+// exact stamp, so the date is reconstructed from what the reader is shown.
+export function relativeDate(value: string): Date | undefined {
+  const trimmed = value.trim();
+
+  if (/^(just now|now)$/i.test(trimmed)) {
+    return new Date();
+  }
+
+  const match = /^(\d+)\s*(mo|[smhdwy])\w*\s+ago$/i.exec(trimmed);
+  const unit = match ? UNITS[match[2]!.toLowerCase()] : undefined;
+
+  return match && unit ? new Date(Date.now() - Number(match[1]) * unit) : undefined;
+}
+
+function dateOf(node: Cheerio<Element>): Date | undefined {
+  const stamp = node.attr("datetime") ?? node.attr("dateTime") ?? "";
+  const parsed = new Date(stamp);
+
+  return stamp && !isNaN(parsed.getTime()) ? parsed : undefined;
+}
+
+type CardMeta = Pick<Card, "kind" | "chapterLabel" | "when" | "publishDate" | "chapterId" | "note">;
+
+// Reads the spans of a card's meta line, whatever order they come in: a type,
+// a "Ch.N" label, and anything else the shelf prints, such as "90 readers".
+function metaSpans(
+  $: CheerioAPI,
+  meta: Cheerio<Element>,
+): Pick<CardMeta, "kind" | "chapterLabel" | "note"> {
+  let kind: string | undefined;
+  let chapterLabel: string | undefined;
+  let note: string | undefined;
+
+  for (const span of meta.find("span").toArray()) {
+    const value = text($(span));
+
+    if (!value) {
+      continue;
+    }
+
+    if (CHAPTER_LABEL.test(value)) {
+      chapterLabel ??= value;
+    } else if (KIND_NAMES.has(value.toLowerCase())) {
+      kind ??= value;
+    } else {
+      note ??= value;
+    }
+  }
+
+  return {
+    ...(kind ? { kind } : {}),
+    ...(chapterLabel ? { chapterLabel } : {}),
+    ...(note ? { note } : {}),
+  };
+}
+
+// The latest shelf lists a card's two newest chapters in a <ul> with relative
+// times; every other listing prints one <p> with the type and an exact date.
+function cardMeta($: CheerioAPI, element: Element): CardMeta {
+  const latest = $("ul.card-chapters a", element).first();
+
+  if (latest.length > 0) {
+    const label = text(latest.find("span.card-ch-label"));
+    const when = text(latest.find("span.card-ch-time"));
+    const chapterId = slugOf(latest.attr("href") ?? "");
+
+    return {
+      ...(label ? { chapterLabel: label } : {}),
+      ...(when ? { when } : {}),
+      ...(chapterId ? { chapterId } : {}),
+    };
+  }
+
+  const meta = $("p.card-meta", element).first();
+  const time = meta.find("time").first();
+  const published = dateOf(time);
+
+  return {
+    ...metaSpans($, meta),
+    ...(text(time) ? { when: text(time) } : {}),
+    ...(published ? { publishDate: published } : {}),
+  };
+}
 
 export function parseCards($: CheerioAPI, root: Cheerio<Element>): Card[] {
   const cards: Card[] = [];
@@ -95,21 +208,14 @@ export function parseCards($: CheerioAPI, root: Cheerio<Element>): Card[] {
 
     seen.add(mangaId);
 
-    const latest = $("ul.card-chapters a", element).first();
-    const label =
-      text(latest.find("span.card-ch-label")) || text($("p.card-meta span", element).first());
-    const when =
-      text(latest.find("span.card-ch-time")) || text($("p.card-meta time", element).first());
-    const chapterId = slugOf(latest.attr("href") ?? "");
+    const meta = cardMeta($, element);
     const rank = Number(text($("span.card-rank", element).first()));
-    const subtitle = [label, when].filter(Boolean).join(" · ");
 
     cards.push({
       mangaId,
       title,
       imageUrl: cover($, element),
-      ...(subtitle ? { subtitle } : {}),
-      ...(chapterId ? { chapterId } : {}),
+      ...meta,
       ...(Number.isFinite(rank) && rank > 0 ? { rank } : {}),
     });
   }
@@ -117,8 +223,65 @@ export function parseCards($: CheerioAPI, root: Cheerio<Element>): Card[] {
   return cards.sort((left, right) => (left.rank ?? Infinity) - (right.rank ?? Infinity));
 }
 
-export function homeSection($: CheerioAPI, heading: string): Cheerio<Element> {
-  return $(`section[aria-labelledby="${heading}"]`).first();
+// The sidebar's "Just added" and "Finished" panels, which are plain rows
+// rather than cards and do name the type.
+export function parseSideList($: CheerioAPI, tab: RegExp): Card[] {
+  const panels = resolved(
+    $,
+    $.root() as unknown as Cheerio<Element>,
+    "div.side-tabs button[role=tab]",
+  );
+  const button = panels.find((element) => tab.test(text($(element))));
+  const panelId = button ? ($(button).attr("aria-controls") ?? "") : "";
+  const panel = $(
+    panelId ? `#${panelId.replace(/([^\w-])/g, "\\$1")}` : NOTHING,
+  ) as Cheerio<Element>;
+  const cards: Card[] = [];
+  const seen = new Set<string>();
+
+  for (const element of resolved($, panel, "a.side-row")) {
+    const mangaId = slugOf($(element).attr("href") ?? "");
+    const title = text($("span.side-title", element).first());
+
+    if (!mangaId || !title || seen.has(mangaId)) {
+      continue;
+    }
+
+    seen.add(mangaId);
+
+    const meta = $("span.side-meta", element).first();
+    const time = meta.find("time").first();
+    const published = dateOf(time);
+
+    cards.push({
+      mangaId,
+      title,
+      imageUrl: cover($, element),
+      ...metaSpans($, meta),
+      ...(text(time) ? { when: text(time) } : {}),
+      ...(published ? { publishDate: published } : {}),
+    });
+  }
+
+  return cards;
+}
+
+// The heading id is what the markup labels the shelf with, but the favourites
+// shelf is renamed for a signed-in reader, so fall back to its text.
+export function homeSection($: CheerioAPI, heading: string, match?: RegExp): Cheerio<Element> {
+  const byId = $(`section[aria-labelledby="${heading}"]`).first();
+
+  if (byId.length > 0 || !match) {
+    return byId;
+  }
+
+  for (const element of $("section.home-section h2[id]").toArray()) {
+    if (match.test(text($(element)))) {
+      return $(element).closest("section.home-section") as Cheerio<Element>;
+    }
+  }
+
+  return $(NOTHING);
 }
 
 export function parseGenreCloud($: CheerioAPI): Tag[] {
@@ -133,6 +296,25 @@ export function parseGenreCloud($: CheerioAPI): Tag[] {
   }
 
   return genres;
+}
+
+// The group directory, busiest first, for the hidden-groups picker.
+export function parseGroupNames($: CheerioAPI): string[] {
+  const names: string[] = [];
+
+  for (const element of resolved(
+    $,
+    $.root() as unknown as Cheerio<Element>,
+    "span.group-card-name",
+  )) {
+    const name = text($(element));
+
+    if (name && !names.includes(name)) {
+      names.push(name);
+    }
+  }
+
+  return names;
 }
 
 // The listing renders its failure inline rather than failing the request.
@@ -160,7 +342,7 @@ function ratingOf(label: string, tags: string[]): ContentRating {
 }
 
 // Everything the page streams after the first flush, as one decoded string.
-function flightPayload(html: string): string {
+export function flightPayload(html: string): string {
   let payload = "";
 
   for (const match of html.matchAll(/self\.__next_f\.push\(\[1,("(?:[^"\\]|\\.)*")\]\)/g)) {
@@ -315,7 +497,83 @@ export type ChapterRow = {
   title?: string;
   group?: string;
   published?: Date;
+  official?: boolean;
+  likes?: number;
 };
+
+// One upload of one chapter. The site shows the pick it rates best and keeps
+// the rest behind a switcher, so every group is in the payload, not the markup.
+export type ChapterSource = {
+  chapterId: string;
+  group: string;
+  official: boolean;
+  person: boolean;
+  likes: number;
+  when: string;
+};
+
+type PayloadSource = {
+  href?: string;
+  name?: string;
+  person?: boolean;
+  official?: boolean;
+  likes?: number;
+  time?: string;
+};
+
+function sourceOf(raw: PayloadSource): ChapterSource | undefined {
+  const chapterId = slugOf(raw.href ?? "");
+  const group = (raw.name ?? "").trim();
+
+  return chapterId && group
+    ? {
+        chapterId,
+        group,
+        official: raw.official === true,
+        person: raw.person === true,
+        likes: typeof raw.likes === "number" ? raw.likes : 0,
+        when: raw.time ?? "",
+      }
+    : undefined;
+}
+
+// Each switcher is one flat object per chapter; no source object nests, so the
+// braces and brackets can be matched without a parser.
+const SOURCE_LIST =
+  /"label":"([^"]*)","current":(\{[^{}]*\}),"fallback":(?:true|false),"choices":(\[[^[\]]*\])/g;
+
+export function parseChapterSources(payload: string): Map<number, ChapterSource[]> {
+  const byNumber = new Map<number, ChapterSource[]>();
+
+  for (const match of payload.matchAll(SOURCE_LIST)) {
+    // The label reads "Ch.86"; the bare number is what a chapter sorts on.
+    const number = Number(/([\d.]+)\s*$/.exec(match[1]!.replace(/^ch\.?\s*/i, ""))?.[1] ?? NaN);
+
+    if (!Number.isFinite(number)) {
+      continue;
+    }
+
+    let current: PayloadSource;
+    let choices: PayloadSource[];
+
+    try {
+      current = JSON.parse(match[2]!) as PayloadSource;
+      choices = JSON.parse(match[3]!) as PayloadSource[];
+    } catch {
+      continue;
+    }
+
+    const sources = [current, ...choices]
+      .map(sourceOf)
+      .filter((source): source is ChapterSource => source !== undefined);
+
+    if (sources.length > 0) {
+      byNumber.set(number, [...(byNumber.get(number) ?? []), ...sources]);
+    }
+  }
+
+  return byNumber;
+}
 
 export function parseChapterRows($: CheerioAPI): { rows: ChapterRow[]; total: number } {
   const rows: ChapterRow[] = [];
@@ -335,14 +593,18 @@ export function parseChapterRows($: CheerioAPI): { rows: ChapterRow[]; total: nu
 
     const titleNode = field("span.ch-title");
     const title = titleNode.hasClass("is-plain") ? "" : text(titleNode);
-    // One uploader shows as a credit; several show as a source picker.
-    const group = text(field("span.ch-credit-group, span.ch-source-name"));
+    // One uploader shows as a credit; several show as a source picker. Only a
+    // badge next to that name is this upload's: the picker holds the others'.
+    const nameNode = field("span.ch-credit-group, span.ch-source-name");
+    const group = text(nameNode);
+    const official = nameNode.next("span.verified-mark").length > 0;
     const stamp = field("time.ch-time").attr("datetime") ?? "";
     const published = new Date(stamp);
 
     rows.push({
       chapterId,
       number,
+      official,
       ...(title ? { title } : {}),
       ...(group ? { group } : {}),
       ...(stamp && !isNaN(published.getTime()) ? { published } : {}),

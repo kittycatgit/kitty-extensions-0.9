@@ -3,6 +3,7 @@ import {
   DiscoverSectionType,
   type Chapter,
   type DiscoverSectionItem,
+  type Request,
   type SourceManga,
   type TestLogger,
 } from "@paperback/types";
@@ -83,16 +84,68 @@ export async function runTests(logger: TestLogger) {
   suite.test("chapter list spans every page with dates and groups", async () => {
     const manga = await Webnex.getMangaDetails("the-academy-is-doomed-0ifdh9kpqo");
     const chapters = await Webnex.getChapters(manga);
-    expect(chapters.length).to.equal(104);
-    expect(chapters[0]!.chapNum).to.equal(104);
-    expect(chapters[chapters.length - 1]!.chapNum).to.equal(1);
-    expect(new Set(chapters.map((chapter) => chapter.chapterId)).size).to.equal(104);
-    expect(chapters.filter((chapter) => chapter.publishDate).length).to.be.greaterThan(90);
+    const numbers = new Set(chapters.map((chapter) => chapter.chapNum));
+    // One row per group, so there are more chapters than chapter numbers.
+    expect(numbers.size).to.be.greaterThan(100);
+    expect(chapters.length).to.be.greaterThan(numbers.size);
+    expect(Math.max(...numbers)).to.equal(chapters[0]!.chapNum);
+    expect(Math.min(...numbers)).to.equal(1);
+    expect(new Set(chapters.map((chapter) => chapter.chapterId)).size).to.equal(chapters.length);
+    expect(chapters.filter((chapter) => chapter.publishDate).length).to.equal(chapters.length);
     expect(chapters[0]!.version).to.be.a("string").and.not.empty;
+    // sortingIndex has to stay strictly descending for the app to order them.
+    for (let index = 1; index < chapters.length; index++) {
+      expect(chapters[index]!.sortingIndex).to.be.lessThan(chapters[index - 1]!.sortingIndex!);
+    }
     for (const chapter of chapters) {
       expect(chapter.chapterId).to.match(ID);
     }
     suite.state["chapters"] = chapters;
+  });
+
+  suite.test("every group that uploaded a chapter is listed", async () => {
+    const chapters = suite.state["chapters"] as Chapter[];
+    const groups = new Set(
+      chapters.map((chapter) => (chapter.version ?? "").replace(/^\u2713 /, "")),
+    );
+    expect(groups).to.include.keys("Qi Scans", "Webtoon", "Rizz Fables");
+    // The publisher's own upload carries the site's verified badge.
+    const official = chapters.filter((chapter) => (chapter.version ?? "").startsWith("\u2713 "));
+    expect(official.length, "official uploads").to.be.greaterThan(20);
+    for (const chapter of official) {
+      expect(chapter.version).to.match(/^\u2713 WEBTOON$|^\u2713 Webtoon$/);
+    }
+    // A chapter several groups uploaded has one row per group, same number.
+    const counts = new Map<number, number>();
+    for (const chapter of chapters) {
+      counts.set(chapter.chapNum, (counts.get(chapter.chapNum) ?? 0) + 1);
+    }
+    expect([...counts.values()].filter((count) => count > 1).length).to.be.greaterThan(10);
+  });
+
+  suite.test("one-per-chapter mode collapses to a single row each", async () => {
+    Application.setState("chapter", "chapterMode");
+    try {
+      const manga = await Webnex.getMangaDetails("the-academy-is-doomed-0ifdh9kpqo");
+      const chapters = await Webnex.getChapters(manga);
+      const numbers = new Set(chapters.map((chapter) => chapter.chapNum));
+      expect(chapters.length).to.equal(numbers.size);
+      expect(numbers.size).to.be.greaterThan(100);
+    } finally {
+      Application.setState("group", "chapterMode");
+    }
+  });
+
+  suite.test("a hidden group drops out of the chapter list", async () => {
+    Application.setState(["Qi Scans"], "hiddenGroups");
+    try {
+      const manga = await Webnex.getMangaDetails("the-academy-is-doomed-0ifdh9kpqo");
+      const chapters = await Webnex.getChapters(manga);
+      expect(chapters.map((chapter) => chapter.version)).not.to.include("Qi Scans");
+      expect(chapters.length).to.be.greaterThan(60);
+    } finally {
+      Application.setState([], "hiddenGroups");
+    }
   });
 
   suite.test("decimal chapters and titles parse", async () => {
@@ -119,7 +172,7 @@ export async function runTests(logger: TestLogger) {
 
   suite.test("every discover row yields items", async () => {
     const sections = await Webnex.getDiscoverSections();
-    expect(sections.length).to.equal(11);
+    expect(sections.length).to.equal(10);
     for (const section of sections) {
       const results = await Webnex.getDiscoverSectionItems(section, undefined);
       expect(results.items, section.id).not.to.be.empty;
@@ -203,7 +256,7 @@ export async function runTests(logger: TestLogger) {
   suite.test("advanced search form loads the taxonomy", async () => {
     const form = await Webnex.getAdvancedSearchForm({ title: "" });
     const sections = form.getSections();
-    expect(sections.length).to.equal(4);
+    expect(sections.length).to.equal(6);
     const taxonomy = sections.find((section) => section.id === "taxonomy")!;
     expect(taxonomy.items.length, "taxonomy rows").to.equal(3);
     // A tri-state row keeps its options on the nested form it opens.
@@ -223,6 +276,183 @@ export async function runTests(logger: TestLogger) {
     }
   });
 
+  suite.test("discover rows are in the reader's order", async () => {
+    const sections = await Webnex.getDiscoverSections();
+    expect(sections.map((section) => section.id)).to.deep.equal([
+      "trending",
+      "popular",
+      "favourites",
+      "new",
+      "latest",
+      "kinds",
+      "finished",
+      "added",
+      "sources",
+      "genres",
+    ]);
+    // Popular's window has no control of its own, so the title has to say it.
+    expect(sections.find((section) => section.id === "popular")!.subtitle).to.equal("This week");
+    expect(sections[0]!.type).to.equal(DiscoverSectionType.featured);
+    expect(sections.find((section) => section.id === "favourites")!.type).to.equal(
+      DiscoverSectionType.prominentCarousel,
+    );
+    expect(sections.find((section) => section.id === "latest")!.type).to.equal(
+      DiscoverSectionType.chapterUpdates,
+    );
+  });
+
+  suite.test("the featured row puts its info below the title", async () => {
+    const row = suite.state["row.trending"] as { items: DiscoverSectionItem[] };
+    const featured = row.items.filter((item) => item.type === "featuredCarouselItem");
+    expect(featured).not.to.be.empty;
+    for (const item of featured) {
+      // Two is the carousel's own ceiling, so nothing can crowd it.
+      expect(item.infoItems, item.title).to.exist;
+      expect(item.infoItems!.length).to.be.at.most(2);
+      for (const info of item.infoItems!) {
+        expect(info.symbol).not.to.be.empty;
+        expect(info.text).not.to.be.empty;
+      }
+      expect(item).not.to.have.property("supertitle");
+    }
+  });
+
+  suite.test("the latest row carries chapters and timestamps", async () => {
+    const row = suite.state["row.latest"] as { items: DiscoverSectionItem[] };
+    const updates = row.items.filter((item) => item.type === "chapterUpdatesCarouselItem");
+    expect(updates.length).to.be.greaterThan(10);
+    for (const item of updates) {
+      expect(item.subtitle, item.title).to.match(/^Ch\.?\s*[\d.]+/);
+      expect(item.publishDate, item.title).to.be.a("date");
+      expect(item.chapterId).to.match(ID);
+    }
+  });
+
+  suite.test("the finished and just-added shelves read their own tabs", async () => {
+    for (const id of ["finished", "added"]) {
+      const row = suite.state[`row.${id}`] as { items: DiscoverSectionItem[] };
+      expect(row.items.length, id).to.be.greaterThan(4);
+      for (const item of row.items) {
+        // Both shelves name the type, so the subtitle is "Ch.N \u00b7 Type".
+        expect("subtitle" in item && item.subtitle, id).to.match(
+          /^Ch\.?\s*[\d.]+ \u00b7 (Manga|Manhwa|Manhua)$/,
+        );
+      }
+    }
+    const finished = suite.state["row.finished"] as { items: DiscoverSectionItem[] };
+    const added = suite.state["row.added"] as { items: DiscoverSectionItem[] };
+    const ids = new Set(added.items.map((item) => "mangaId" in item && item.mangaId));
+    // Two different tab panels, so the shelves must not be the same list.
+    expect(finished.items.some((item) => "mangaId" in item && !ids.has(item.mangaId))).to.be.true;
+  });
+
+  suite.test("a finished title really is completed", async () => {
+    const row = suite.state["row.finished"] as { items: DiscoverSectionItem[] };
+    const first = row.items.find((item) => "mangaId" in item)!;
+    const manga = await Webnex.getMangaDetails((first as { mangaId: string }).mangaId);
+    expect(manga.mangaInfo.status).to.equal("Completed");
+  });
+
+  suite.test("the type row is a chip per kind that searches", async () => {
+    const row = suite.state["row.kinds"] as { items: DiscoverSectionItem[] };
+    expect(row.items.map((item) => "name" in item && item.name)).to.deep.equal([
+      "Manga",
+      "Manhwa",
+      "Manhua",
+    ]);
+    const chip = row.items[1] as unknown as {
+      searchQuery: { metadata: { kinds: string[] } };
+    };
+    expect(chip.searchQuery.metadata.kinds).to.deep.equal(["manhwa"]);
+    const results = await Webnex.getSearchResults(chip.searchQuery as never, undefined, undefined);
+    expect(results.items.length).to.be.greaterThan(10);
+    const manga = await Webnex.getMangaDetails(results.items[0]!.mangaId);
+    expect(manga.mangaInfo.additionalInfo?.["Type"]).to.equal("Manhwa");
+  });
+
+  suite.test("browse results say the chapter and the type", async () => {
+    const results = await Webnex.getSearchResults({ title: "academy" }, undefined, undefined);
+    const described = results.items.filter((item) => item.subtitle);
+    expect(described.length).to.be.greaterThan(5);
+    for (const item of described) {
+      expect(item.subtitle, item.title).to.match(/^Ch\.?\s*[\d.]+ \u00b7 (Manga|Manhwa|Manhua)$/);
+    }
+  });
+
+  suite.test("the studio filter narrows to that studio", async () => {
+    const results = await Webnex.getSearchResults(
+      { title: "", metadata: { studio: "Shueisha" } },
+      undefined,
+      undefined,
+    );
+    expect(results.items.length).to.be.greaterThan(2);
+    const absent = await Webnex.getSearchResults(
+      { title: "", metadata: { studio: "no-such-studio-at-all" } },
+      undefined,
+      undefined,
+    );
+    expect(absent.items).to.be.empty;
+  });
+
+  suite.test("the rating filter is the one the site reads", async () => {
+    // The site ticks checkboxes named `rated`; a `rating` key is ignored, so
+    // asking for safe only must actually change the listing.
+    const safe = await Webnex.getSearchResults(
+      { title: "", metadata: { rated: ["safe"], genres: { Ecchi: "included" } } },
+      undefined,
+      undefined,
+    );
+    const adult = await Webnex.getSearchResults(
+      {
+        title: "",
+        metadata: { rated: ["erotica", "pornographic"], genres: { Ecchi: "included" } },
+      },
+      undefined,
+      undefined,
+    );
+    const safeIds = new Set(safe.items.map((item) => item.mangaId));
+    expect(
+      adult.items.some((item) => !safeIds.has(item.mangaId)),
+      "ratings change the listing",
+    ).to.be.true;
+  });
+
+  suite.test("year and chapter presets fill the form's own fields", async () => {
+    const form = await Webnex.getAdvancedSearchForm({ title: "" });
+    const ids = form.getSections().map((section) => section.id);
+    expect(ids).to.include.members(["years", "length", "credits"]);
+    const credits = form.getSections().find((section) => section.id === "credits")!;
+    expect(credits.items.length).to.equal(3);
+    const years = form.getSections().find((section) => section.id === "years")!;
+    // A preset row plus the two manual year fields.
+    expect(years.items.length).to.equal(3);
+    const length = form.getSections().find((section) => section.id === "length")!;
+    expect(length.items.length).to.equal(2);
+  });
+
+  suite.test("one home request serves every home shelf", async () => {
+    let requests = 0;
+    const inner = Application.scheduleRequest;
+    Application.scheduleRequest = async (request: Request) => {
+      if (/^https:\/\/webnex\.cc\/(\?|$)/.test(request.url)) {
+        requests++;
+      }
+
+      return inner(request);
+    };
+
+    try {
+      const sections = await Webnex.getDiscoverSections();
+      for (const section of sections) {
+        await Webnex.getDiscoverSectionItems(section, undefined);
+      }
+      // Six shelves read the home page; the cache has to collapse them.
+      expect(requests, "home page requests").to.be.at.most(2);
+    } finally {
+      Application.scheduleRequest = inner;
+    }
+  });
+
   suite.test("a sweep of titles parses cleanly", async () => {
     const row = suite.state["row.sources"] as { items: DiscoverSectionItem[] };
     for (const item of row.items.slice(0, 6)) {
@@ -237,7 +467,8 @@ export async function runTests(logger: TestLogger) {
       }
       const chapters = await Webnex.getChapters(manga);
       const listed = Number(manga.mangaInfo.additionalInfo?.["Chapters"]);
-      expect(chapters.length, `${item.mangaId} chapter count`).to.equal(listed);
+      const numbers = new Set(chapters.map((chapter) => chapter.chapNum));
+      expect(numbers.size, `${item.mangaId} chapter count`).to.equal(listed);
     }
   });
 

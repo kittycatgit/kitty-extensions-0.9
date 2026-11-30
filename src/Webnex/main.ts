@@ -9,6 +9,7 @@ import {
   type DiscoverSection,
   type DiscoverSectionItem,
   type ExtensionImpl,
+  type Form,
   type PagedResults,
   type Request,
   type SearchQuery,
@@ -20,13 +21,17 @@ import * as cheerio from "cheerio";
 
 import { WebnexSearchForm } from "./forms";
 import {
+  ALL_RATINGS,
   browseUrl,
   CHAPTERS_PER_PAGE,
   DOMAIN,
   homeUrl,
+  KINDS,
   pagesUrl,
+  POPULAR_PERIODS,
   readUrl,
   ROWS,
+  SAFE_RATINGS,
   SEEN_LIMIT,
   seriesUrl,
   SORTS,
@@ -36,25 +41,46 @@ import {
 import { WebnexInterceptor } from "./network";
 import {
   catalogError,
+  flightPayload,
   homeSection,
   nameOf,
   parseCards,
   parseChapterRows,
+  parseChapterSources,
   parseGenreCloud,
   parsePages,
   parseSeries,
+  parseSideList,
   parseTaxonomy,
+  relativeDate,
   type Card,
+  type ChapterSource,
   type Taxonomy,
 } from "./parsers";
 import pbconfig from "./pbconfig";
+import {
+  chapterMode,
+  hiddenGroups,
+  markOfficial,
+  popularPeriod,
+  WebnexSettingsForm,
+} from "./settings";
 
 const TAXONOMY_TTL_MS = 24 * 60 * 60 * 1000;
 const TAXONOMY_LIMIT = 150;
 const CHAPTER_PAGE_BATCH = 4;
+// The app asks every discover section at once, so one home page answers them
+// all; a minute is long enough to collapse a refresh and short enough that a
+// pull-to-refresh still sees new chapters.
+const HOME_TTL_MS = 60 * 1000;
 
 // The full list is a few hundred KB, far past what setState accepts.
 let taxonomyCache: { at: number; taxonomy: Taxonomy } | undefined;
+const homeCache = new Map<string, { at: number; page: Page }>();
+
+type Page = { $: cheerio.CheerioAPI; html: string };
+
+type InfoItem = { symbol: string; text: string };
 
 class WebnexExtension implements ExtensionImpl<typeof pbconfig> {
   private readonly interceptor = new WebnexInterceptor("main");
@@ -63,18 +89,44 @@ class WebnexExtension implements ExtensionImpl<typeof pbconfig> {
     this.interceptor.registerInterceptor();
   }
 
+  async getSettingsForm(): Promise<Form> {
+    return new WebnexSettingsForm();
+  }
+
   async cloudflareBypassCompleted(_request: Request, _cookies: Cookie[]): Promise<void> {
     // The app's own cookie store keeps the bypass cookies; nothing to hold here.
   }
 
+  private async page(url: string): Promise<Page> {
+    const html = await this.markup(url);
+
+    return { $: cheerio.load(html), html };
+  }
+
   private async document(url: string): Promise<cheerio.CheerioAPI> {
-    return cheerio.load(await this.markup(url));
+    return (await this.page(url)).$;
   }
 
   private async markup(url: string): Promise<string> {
     const [, buffer] = await Application.scheduleRequest({ url, method: "GET" });
 
     return Application.arrayBufferToUTF8String(buffer);
+  }
+
+  // One request per home URL per refresh, shared by every section reading it.
+  private async home(query = ""): Promise<Page> {
+    const url = homeUrl(query);
+    const cached = homeCache.get(url);
+
+    if (cached && Date.now() - cached.at < HOME_TTL_MS) {
+      return cached.page;
+    }
+
+    const page = await this.page(url);
+
+    homeCache.set(url, { at: Date.now(), page });
+
+    return page;
   }
 
   async getMangaDetails(mangaId: string): Promise<SourceManga> {
@@ -86,23 +138,31 @@ class WebnexExtension implements ExtensionImpl<typeof pbconfig> {
   // Fifty rows per page; past the end the site repeats the last page.
   async getChapters(sourceManga: SourceManga): Promise<Chapter[]> {
     const mangaId = sourceManga.mangaId;
-    const first = parseChapterRows(await this.document(seriesUrl(mangaId)));
-    const rows = new Map(first.rows.map((row) => [row.chapterId, row]));
-    const pages = Math.ceil(first.total / CHAPTERS_PER_PAGE);
+    const first = await this.page(seriesUrl(mangaId));
+    const listing = parseChapterRows(first.$);
+    const rows = new Map(listing.rows.map((row) => [row.number, row]));
+    const sources = parseChapterSources(flightPayload(first.html));
+    const pages = Math.ceil(listing.total / CHAPTERS_PER_PAGE);
 
     for (let page = 2; page <= pages; page += CHAPTER_PAGE_BATCH) {
       const batch = [];
 
       for (let offset = 0; offset < CHAPTER_PAGE_BATCH && page + offset <= pages; offset++) {
-        batch.push(this.document(seriesUrl(mangaId, page + offset)));
+        batch.push(this.page(seriesUrl(mangaId, page + offset)));
       }
 
       const before = rows.size;
 
-      for (const $ of await Promise.all(batch)) {
-        for (const row of parseChapterRows($).rows) {
-          if (!rows.has(row.chapterId)) {
-            rows.set(row.chapterId, row);
+      for (const next of await Promise.all(batch)) {
+        for (const row of parseChapterRows(next.$).rows) {
+          if (!rows.has(row.number)) {
+            rows.set(row.number, row);
+          }
+        }
+
+        for (const [number, found] of parseChapterSources(flightPayload(next.html))) {
+          if (!sources.has(number)) {
+            sources.set(number, found);
           }
         }
       }
@@ -116,18 +176,80 @@ class WebnexExtension implements ExtensionImpl<typeof pbconfig> {
       throw new Error(`No chapters were listed for ${mangaId}.`);
     }
 
-    const sorted = [...rows.values()].sort((left, right) => right.number - left.number);
+    const numbers = [...rows.keys()].sort((left, right) => right - left);
+    const hidden = hiddenGroups();
+    const perGroup = chapterMode() === "group";
+    const entries: Array<{ number: number; source?: ChapterSource }> = [];
 
-    return sorted.map((row, index) => ({
-      chapterId: row.chapterId,
-      sourceManga,
-      langCode: "en",
-      chapNum: row.number,
-      sortingIndex: sorted.length - index,
-      ...(row.title ? { title: row.title } : {}),
-      ...(row.group ? { version: row.group } : {}),
-      ...(row.published ? { publishDate: row.published } : {}),
-    }));
+    for (const number of numbers) {
+      // A chapter only one group uploaded has no switcher, so its group is
+      // named in the row itself rather than in the page's data.
+      if (!sources.has(number)) {
+        const only = rows.get(number)?.group ?? "";
+
+        if (!only || !hidden.has(only.toLowerCase())) {
+          entries.push({ number });
+        }
+
+        continue;
+      }
+
+      const available = this.visible(sources.get(number)!, hidden);
+
+      for (const source of perGroup ? available : available.slice(0, 1)) {
+        entries.push({ number, source });
+      }
+    }
+
+    return entries.map((entry, index) => {
+      const row = rows.get(entry.number)!;
+      const source = entry.source;
+      const group = source
+        ? this.groupLabel(source.group, source.official)
+        : row.group && this.groupLabel(row.group, row.official === true);
+      const published = source ? (relativeDate(source.when) ?? row.published) : row.published;
+
+      return {
+        chapterId: source?.chapterId ?? row.chapterId,
+        sourceManga,
+        langCode: "en",
+        chapNum: entry.number,
+        sortingIndex: entries.length - index,
+        ...(row.title ? { title: row.title } : {}),
+        ...(group ? { version: group } : {}),
+        ...(published ? { publishDate: published } : {}),
+        ...(source && source.likes > 0 ? { additionalInfo: { Likes: String(source.likes) } } : {}),
+      };
+    });
+  }
+
+  // A publisher's own upload first, then whichever the readers liked most.
+  private visible(sources: ChapterSource[], hidden: Set<string>): ChapterSource[] {
+    const seen = new Set<string>();
+
+    return sources
+      .filter((source) => {
+        const key = source.group.toLowerCase();
+
+        if (hidden.has(key) || seen.has(source.chapterId)) {
+          return false;
+        }
+
+        seen.add(source.chapterId);
+
+        return true;
+      })
+      .sort(
+        (left, right) =>
+          Number(right.official) - Number(left.official) ||
+          right.likes - left.likes ||
+          left.group.localeCompare(right.group),
+      );
+  }
+
+  // The site's own badge beside an official upload, as a mark the app can show.
+  private groupLabel(group: string, official: boolean): string {
+    return official && markOfficial() ? `✓ ${group}` : group;
   }
 
   // The pages endpoint only answers a request carrying the reader cookie the
@@ -183,10 +305,10 @@ class WebnexExtension implements ExtensionImpl<typeof pbconfig> {
     return SORTS.map((sort) => ({ id: sort.id, label: sort.label }));
   }
 
-  // The site hides erotica and 18+ by default; lift the ceiling unless the app
-  // itself is set to hide adult titles.
-  private defaultRating(): string {
-    return Application.filterAdultTitles ? "suggestive" : "pornographic";
+  // The site hides erotica and 18+ until each rating is ticked explicitly, so
+  // the default sends the whole set unless the app is hiding adult titles.
+  private defaultRated(): string[] {
+    return Application.filterAdultTitles ? SAFE_RATINGS : ALL_RATINGS;
   }
 
   private browseQuery(
@@ -207,7 +329,9 @@ class WebnexExtension implements ExtensionImpl<typeof pbconfig> {
     filters.statuses?.forEach((status) => add("status", status));
     filters.demographics?.forEach((demographic) => add("demographic", demographic));
     filters.languages?.forEach((language) => add("language", language));
-    add("rating", filters.rating ?? this.defaultRating());
+    (filters.rated && filters.rated.length > 0 ? filters.rated : this.defaultRated()).forEach(
+      (rated) => add("rated", rated),
+    );
 
     for (const [key, prefix] of [
       ["genres", "genre"],
@@ -227,6 +351,7 @@ class WebnexExtension implements ExtensionImpl<typeof pbconfig> {
     add("chapters", filters.chapters);
     add("author", filters.author);
     add("artist", filters.artist);
+    add("studio", filters.studio);
 
     if (sort && sort !== SORTS[0]!.id) {
       add("sort", sort);
@@ -265,7 +390,7 @@ class WebnexExtension implements ExtensionImpl<typeof pbconfig> {
       this.browseQuery((query.title ?? "").trim(), filters, sortingOption?.id, page),
     );
 
-    return this.paged(found, page, filters);
+    return this.paged(this.described(found), page, filters);
   }
 
   // The filter panel loads its lists through a Next.js server action whose id
@@ -333,12 +458,21 @@ class WebnexExtension implements ExtensionImpl<typeof pbconfig> {
     return new WebnexSearchForm(
       query.metadata as WebnexMetadata | undefined,
       await this.taxonomy(),
-      this.defaultRating(),
+      this.defaultRated(),
     );
   }
 
   async getDiscoverSections(): Promise<DiscoverSection[]> {
-    return ROWS.map((row) => ({ id: row.id, title: row.title, type: row.type }));
+    const period = POPULAR_PERIODS.find((entry) => entry.id === popularPeriod());
+
+    return ROWS.map((row) => ({
+      id: row.id,
+      title: row.title,
+      type: row.type,
+      // The shelf's window has no control of its own, so it is named here.
+      ...(row.id === "popular" && period ? { subtitle: period.title } : {}),
+      ...(row.subtitle ? { subtitle: row.subtitle } : {}),
+    }));
   }
 
   async getDiscoverSectionItems(
@@ -357,10 +491,23 @@ class WebnexExtension implements ExtensionImpl<typeof pbconfig> {
 
     const page = metadata?.page ?? 1;
 
+    if (row.source.kind === "chips") {
+      return {
+        items: KINDS.map((kind) => ({
+          type: "genresCarouselItem" as const,
+          name: kind.title,
+          searchQuery: { title: "", metadata: { kinds: [kind.id] } },
+        })),
+        metadata: { completed: true },
+      };
+    }
+
     if (row.source.kind === "browse") {
       const query = [
         row.source.query,
-        `rating=${this.defaultRating()}`,
+        this.defaultRated()
+          .map((rated) => `rated=${rated}`)
+          .join("&"),
         page > 1 ? `page=${page}` : "",
       ]
         .filter(Boolean)
@@ -368,25 +515,38 @@ class WebnexExtension implements ExtensionImpl<typeof pbconfig> {
       const results = this.paged(await this.browse(query), page, metadata);
 
       return {
-        items: results.items.map((item) => this.item(row, item)),
+        items: results.items.map((item) => this.item(row, item as Card)),
         metadata: results.metadata,
+      };
+    }
+
+    if (row.source.kind === "side") {
+      const cards = parseSideList((await this.home()).$, row.source.tab);
+
+      return {
+        items: cards.map((card) => this.item(row, card)),
+        metadata: { completed: true },
       };
     }
 
     if (row.type === DiscoverSectionType.genres) {
       return {
-        items: parseGenreCloud(await this.document(homeUrl())).map((genre) => ({
+        items: parseGenreCloud((await this.home()).$).map((genre) => ({
           type: "genresCarouselItem" as const,
           name: genre.title,
           searchQuery: { title: "", metadata: { genres: { [genre.id]: "included" } } },
         })),
+        metadata: { completed: true },
       };
     }
 
     // Only the latest grid pages; the other home rails are one shelf each.
     const paged = row.id === "latest";
-    const $ = await this.document(homeUrl(paged && page > 1 ? `latest=${page}` : ""));
-    const cards = parseCards($, homeSection($, row.source.heading));
+    const period = POPULAR_PERIODS.find((entry) => entry.id === popularPeriod());
+    const query =
+      paged && page > 1 ? `latest=${page}` : row.id === "popular" ? (period?.query ?? "") : "";
+    const { $ } = await this.home(query);
+    const cards = parseCards($, homeSection($, row.source.heading, row.source.match));
 
     if (!paged) {
       return { items: cards.map((item) => this.item(row, item)), metadata: { completed: true } };
@@ -394,37 +554,94 @@ class WebnexExtension implements ExtensionImpl<typeof pbconfig> {
 
     const results = this.paged(cards, page, metadata);
 
-    return { items: results.items.map((item) => this.item(row, item)), metadata: results.metadata };
+    return {
+      items: results.items.map((item) => this.item(row, item as Card)),
+      metadata: results.metadata,
+    };
+  }
+
+  // "Ch.86 · Manhwa" wherever the listing names both; a home shelf prints a
+  // reader count instead of a chapter, so that is what its cards show.
+  private subtitleOf(card: Card): string {
+    return [card.chapterLabel, card.kind ?? card.note].filter(Boolean).join(" · ");
+  }
+
+  private described(cards: Card[]): Card[] {
+    return cards.map((card) => {
+      const subtitle = this.subtitleOf(card);
+
+      return subtitle ? { ...card, subtitle } : card;
+    });
+  }
+
+  // Two at most, which is all the carousel takes, and each with the symbol
+  // that belongs to it rather than a run-on line above the title.
+  private infoItems(card: Card): [InfoItem] | [InfoItem, InfoItem] | undefined {
+    const items: InfoItem[] = [];
+
+    if (card.rank) {
+      items.push({ symbol: "chart.line.uptrend.xyaxis", text: `#${card.rank}` });
+    }
+
+    if (card.chapterLabel) {
+      items.push({ symbol: "book.closed", text: card.chapterLabel });
+    }
+
+    if (items.length < 2 && card.kind) {
+      items.push({ symbol: "rectangle.stack", text: card.kind });
+    }
+
+    if (items.length < 2 && card.note) {
+      items.push({ symbol: "person.2", text: card.note });
+    }
+
+    if (items.length < 2 && card.when) {
+      items.push({ symbol: "clock", text: card.when });
+    }
+
+    if (items.length === 0) {
+      return undefined;
+    }
+
+    return items.length === 1 ? [items[0]!] : [items[0]!, items[1]!];
   }
 
   private item(row: Row, card: Card): DiscoverSectionItem {
     const base = { mangaId: card.mangaId, imageUrl: card.imageUrl, title: card.title };
+    const subtitle = this.subtitleOf(card);
 
     switch (row.type) {
-      case DiscoverSectionType.featured:
+      case DiscoverSectionType.featured: {
+        const infoItems = this.infoItems(card);
+
         return {
           type: "featuredCarouselItem",
           ...base,
-          ...(card.rank ? { supertitle: `#${card.rank}` } : {}),
+          ...(infoItems ? { infoItems } : {}),
         };
+      }
       case DiscoverSectionType.prominentCarousel:
         return {
           type: "prominentCarouselItem",
           ...base,
-          ...(card.subtitle ? { subtitle: card.subtitle } : {}),
+          ...(subtitle ? { subtitle } : {}),
         };
-      case DiscoverSectionType.chapterUpdates:
+      case DiscoverSectionType.chapterUpdates: {
+        const published = card.publishDate ?? (card.when ? relativeDate(card.when) : undefined);
+
         return {
           type: "chapterUpdatesCarouselItem",
           ...base,
           chapterId: card.chapterId ?? "",
-          ...(card.subtitle ? { subtitle: card.subtitle } : {}),
+          ...(subtitle ? { subtitle } : {}),
+          ...(published ? { publishDate: published } : {}),
         };
+      }
       default:
         return {
           type: "simpleCarouselItem",
           ...base,
-          ...(card.subtitle ? { subtitle: card.subtitle } : {}),
+          ...(subtitle ? { subtitle } : {}),
         };
     }
   }

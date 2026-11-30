@@ -5,8 +5,16 @@ import { DiscoverSectionType } from "@paperback/types";
 
 export const DOMAIN = "https://webnex.cc";
 
-export const seriesUrl = (mangaId: string, page = 1): string =>
-  `${DOMAIN}/manga/${mangaId}${page > 1 ? `?page=${page}` : ""}`;
+export const seriesUrl = (mangaId: string, page = 1, source?: string): string => {
+  const params = [
+    page > 1 ? `page=${page}` : "",
+    source ? `source=${encodeURIComponent(source)}` : "",
+  ]
+    .filter(Boolean)
+    .join("&");
+
+  return `${DOMAIN}/manga/${mangaId}${params ? `?${params}` : ""}`;
+};
 
 export const readUrl = (chapterId: string): string => `${DOMAIN}/read/${chapterId}`;
 
@@ -15,6 +23,9 @@ export const pagesUrl = (chapterId: string): string => `${readUrl(chapterId)}/pa
 export const homeUrl = (query = ""): string => `${DOMAIN}/${query ? `?${query}` : ""}`;
 
 export const browseUrl = (query = ""): string => `${DOMAIN}/browse${query ? `?${query}` : ""}`;
+
+export const groupsUrl = (page = 1): string =>
+  `${DOMAIN}/groups?sort=chapters${page > 1 ? `&page=${page}` : ""}`;
 
 export const CHAPTERS_PER_PAGE = 50;
 
@@ -30,7 +41,8 @@ export type WebnexMetadata = {
   statuses?: string[];
   demographics?: string[];
   languages?: string[];
-  rating?: string;
+  // The site takes one `rated` value per allowed rating, not a ceiling.
+  rated?: string[];
   genres?: TriState;
   tags?: TriState;
   matchAny?: boolean;
@@ -39,6 +51,7 @@ export type WebnexMetadata = {
   chapters?: string;
   author?: string;
   artist?: string;
+  studio?: string;
 };
 
 export const SORTS = [
@@ -69,13 +82,18 @@ export const DEMOGRAPHICS = [
   { id: "josei", title: "Josei" },
 ];
 
-// The site hides erotica and 18+ unless the ceiling is raised explicitly.
+// Checkboxes on the site: each ticked rating is included, and sending none
+// leaves the site's own default, which hides erotica and 18+.
 export const RATINGS = [
   { id: "safe", title: "Safe" },
   { id: "suggestive", title: "Suggestive" },
   { id: "erotica", title: "Erotica" },
   { id: "pornographic", title: "18+" },
 ];
+
+export const SAFE_RATINGS = ["safe", "suggestive"];
+
+export const ALL_RATINGS = RATINGS.map((rating) => rating.id);
 
 export const LANGUAGES = [
   { id: "ja", title: "Japanese" },
@@ -84,34 +102,114 @@ export const LANGUAGES = [
   { id: "zh-hk", title: "Chinese (Hong Kong)" },
 ];
 
+const year = new Date().getFullYear();
+
+// The site's own year buttons, which only fill the from/to pair.
+export const YEAR_PRESETS = [
+  { id: "", title: "Any year", from: "", to: "" },
+  { id: "this", title: "This year", from: String(year), to: "" },
+  { id: "recent", title: "Last 5 years", from: String(year - 4), to: "" },
+  { id: "2010s", title: "2010s", from: "2010", to: "2019" },
+  { id: "2000s", title: "2000s", from: "2000", to: "2009" },
+  { id: "old", title: "Before 2000", from: "", to: "1999" },
+];
+
+// "Readable now" is the site's wording for at least one chapter.
+export const CHAPTER_PRESETS = [
+  { id: "", title: "Any", chapters: "" },
+  { id: "1", title: "Readable now", chapters: "1" },
+  { id: "10", title: "10 or more", chapters: "10" },
+  { id: "50", title: "50 or more", chapters: "50" },
+  { id: "100", title: "100 or more", chapters: "100" },
+  { id: "200", title: "200 or more", chapters: "200" },
+];
+
+export const POPULAR_PERIODS = [
+  { id: "day", title: "Today", query: "popular=day" },
+  { id: "week", title: "This week", query: "" },
+  { id: "month", title: "This month", query: "popular=month" },
+];
+
+export type ChapterMode = "group" | "chapter";
+
+export const CHAPTER_MODES = [
+  { id: "group", title: "One per group" },
+  { id: "chapter", title: "One per chapter" },
+];
+
+export const SETTINGS = {
+  chapterMode: "chapterMode",
+  hiddenGroups: "hiddenGroups",
+  extraHidden: "extraHidden",
+  markOfficial: "markOfficial",
+  popularPeriod: "popularPeriod",
+} as const;
+
 export type Row = {
   id: string;
   title: string;
   type: DiscoverSectionType;
-  // Home rails are read off the home page; browse rails page through /browse.
-  source: { kind: "home"; heading: string } | { kind: "browse"; query: string };
+  subtitle?: string;
+  // `home` reads a shelf off the home page, `side` one of its two tab panels,
+  // `browse` pages through /browse, and `chips` is a row of filter links.
+  source:
+    | { kind: "home"; heading: string; match?: RegExp }
+    | { kind: "side"; tab: RegExp }
+    | { kind: "browse"; query: string }
+    | { kind: "chips" };
 };
 
-const year = new Date().getFullYear();
-
+// The reader's order, top to bottom. Popular's period is a setting because a
+// discover section carries no control of its own in 0.9.
 export const ROWS: Row[] = [
   {
-    id: "popular",
-    title: "Popular this week",
+    id: "trending",
+    title: "Recently popular",
     type: DiscoverSectionType.featured,
-    source: { kind: "home", heading: "popular-heading" },
+    source: { kind: "home", heading: "trending-heading", match: /recently popular/i },
+  },
+  {
+    id: "popular",
+    title: "Popular",
+    type: DiscoverSectionType.simpleCarousel,
+    source: { kind: "home", heading: "popular-heading", match: /^popular/i },
+  },
+  {
+    id: "favourites",
+    title: "Readers' favourites",
+    type: DiscoverSectionType.prominentCarousel,
+    // The heading reads "Your taste" for a signed-in reader.
+    source: { kind: "home", heading: "taste-heading", match: /readers.? favourites|your taste/i },
+  },
+  {
+    id: "new",
+    title: `New in ${year}`,
+    type: DiscoverSectionType.simpleCarousel,
+    source: { kind: "home", heading: "new-heading", match: new RegExp(`new in ${year}`, "i") },
   },
   {
     id: "latest",
     title: "Latest updates",
     type: DiscoverSectionType.chapterUpdates,
-    source: { kind: "home", heading: "latest-heading" },
+    source: { kind: "home", heading: "latest-heading", match: /latest updates/i },
   },
   {
-    id: "favourites",
-    title: "Readers' favourites",
+    id: "kinds",
+    title: "Browse by type",
+    type: DiscoverSectionType.genres,
+    source: { kind: "chips" },
+  },
+  {
+    id: "finished",
+    title: "Finished",
     type: DiscoverSectionType.simpleCarousel,
-    source: { kind: "home", heading: "taste-heading" },
+    source: { kind: "side", tab: /finished/i },
+  },
+  {
+    id: "added",
+    title: "Just added",
+    type: DiscoverSectionType.simpleCarousel,
+    source: { kind: "side", tab: /just added/i },
   },
   {
     id: "sources",
@@ -120,45 +218,9 @@ export const ROWS: Row[] = [
     source: { kind: "browse", query: "" },
   },
   {
-    id: "new",
-    title: `New in ${year}`,
-    type: DiscoverSectionType.simpleCarousel,
-    source: { kind: "browse", query: `from=${year}` },
-  },
-  {
-    id: "manhwa",
-    title: "Manhwa",
-    type: DiscoverSectionType.prominentCarousel,
-    source: { kind: "browse", query: "kind=manhwa" },
-  },
-  {
-    id: "manga",
-    title: "Manga",
-    type: DiscoverSectionType.simpleCarousel,
-    source: { kind: "browse", query: "kind=manga" },
-  },
-  {
-    id: "manhua",
-    title: "Manhua",
-    type: DiscoverSectionType.simpleCarousel,
-    source: { kind: "browse", query: "kind=manhua" },
-  },
-  {
-    id: "newest",
-    title: "Newest releases",
-    type: DiscoverSectionType.simpleCarousel,
-    source: { kind: "browse", query: "sort=year_newest" },
-  },
-  {
-    id: "completed",
-    title: "Completed",
-    type: DiscoverSectionType.simpleCarousel,
-    source: { kind: "browse", query: "status=completed" },
-  },
-  {
     id: "genres",
     title: "Genres",
     type: DiscoverSectionType.genres,
-    source: { kind: "home", heading: "genres-heading" },
+    source: { kind: "home", heading: "genres-heading", match: /^genres$/i },
   },
 ];
