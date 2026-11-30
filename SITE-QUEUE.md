@@ -131,3 +131,48 @@ earlier "origin stalls under curl" note was transient; plain curl works.
 
 - decadencescans.blogspot.com — last post 2014, release posts were DDL links
 - nuxscans.blogspot.com — last post 2021
+
+## Discover layout sweep (audited 2026-11-30, mostly not started)
+
+Three rules from the owner: the featured slot should hold popular/trending/
+featured titles with latest updates in a plain row below; sections should match
+the site's own sections; and a featured card's facts belong **below** the title
+as `infoItems` with a symbol each, never crammed above it in `supertitle`.
+`FeaturedCarouselItem.infoItems` is typed `[InfoItem] | [InfoItem, InfoItem]`,
+so two is a hard ceiling — cap genres at two and let the type enforce it.
+
+**Done:** Webnex · MangaMikan (spotlight meta split into `92 ch` + two genres)
+· vcomics = NyxScans, KenComics (Most Viewed featured, Latest below; layout
+change is NOT live-verified, see the API note below).
+
+**R1 — a latest feed is sitting in the featured slot.** 7 engines, 13 sites:
+FroPi (1), kero (2), ManhwaH (1), meowing (4), lightnovel (3), AthreaScans (1),
+LinkManga (1). Most of these pick the featured row by position
+(`index === 0 ? DiscoverSectionType.featured : ...`), so grepping for a title
+next to the enum misses them — grep the positional pattern instead, then read
+the first entry of the rails array.
+
+**R1b — the featured slot holds something odd.** Foxaholic shows "Completed",
+lwcomics and NuviaToon show "Ongoing", LGBToon shows "Manga", RenaScans shows
+"All Series", and mangaberri puts a _genres chip row_ in the featured slot,
+which cannot render as a carousel at all. ~6 engines.
+
+**R3 — featured carousel sets no `infoItems`.** 46 sources. Of those, 26 put a
+line above the title via `supertitle`: AquaReader, ArenaScans, BaeToon,
+DivineDaoLibrary, Elftoon, ExiledRebels, Foxaholic, Hentai2read, HiperDex,
+KnoxT, LGBToon, LagoonScans, MangaFox, MangaHub, ManhwaToon, SanaScans,
+ScribbleHub, SoraRaw, Toonz, WebtoonClub, XNovel, lightnovel, lwcomics,
+manga3asq, siren. Not a blind sed: each needs a judgement about which two facts
+matter and which SF Symbol fits (Toonz already has `★ rating`, MangaHub has a
+chapter number, siren composes a subtitle).
+
+**Nyx Scans / KenComics API, unresolved.** `api.nyxscans.com` answers 307 to
+its own URL in a loop for every `orderBy`, and `api.kencomics.com` does not
+resolve. Both predate the layout change and were seen only from one machine, so
+this is not a verdict — check it in the app before concluding anything.
+
+**Not possible:** a selectable chip row that swaps the carousel beneath it
+inside one section. `DiscoverSection` is `{id, title, subtitle, type}` through
+@paperback/types alpha.95, and the only chip renderer is the genres type, whose
+items must each be a `searchQuery`. See the `paperback-0-9-discover-has-no-chips`
+note.
