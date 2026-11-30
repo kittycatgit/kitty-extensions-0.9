@@ -33,12 +33,40 @@ import {
 
 const GENRES_TTL_MS = 24 * 60 * 60 * 1000;
 
+// The carousel at the top is what the reader sees first, so it shows what the
+// site is known for rather than whatever updated last; new chapters are easier
+// to scan in a plain row underneath.
 const RAILS = [
-  { id: "latest", title: "Latest Updates", orderBy: "lastChapterAddedAt" },
-  { id: "new", title: "New Series", orderBy: "createdAt" },
-  { id: "popular", title: "Most Viewed", orderBy: "views" },
-  { id: "rated", title: "Top Rated", orderBy: "averageRating" },
+  { id: "popular", title: "Most Viewed", orderBy: "views", featured: true },
+  { id: "latest", title: "Latest Updates", orderBy: "lastChapterAddedAt", featured: false },
+  { id: "new", title: "New Series", orderBy: "createdAt", featured: false },
+  { id: "rated", title: "Top Rated", orderBy: "averageRating", featured: false },
 ] as const;
+
+type InfoItem = { symbol: string; text: string };
+
+// Two at most, each with its own symbol, drawn under the title.
+function infoItems(post: QueryPost): [InfoItem] | [InfoItem, InfoItem] | undefined {
+  const items: InfoItem[] = [];
+
+  if (post.seriesType) {
+    items.push({ symbol: "rectangle.stack", text: post.seriesType });
+  }
+
+  const genres = (post.genres ?? []).map((genre) => genre.name.trim()).filter(Boolean);
+
+  if (genres.length > 0) {
+    items.push({ symbol: "tag", text: genres.slice(0, 2).join(", ") });
+  } else if (items.length < 2 && post.seriesStatus) {
+    items.push({ symbol: "clock", text: post.seriesStatus });
+  }
+
+  if (items.length === 0) {
+    return undefined;
+  }
+
+  return items.length === 1 ? [items[0]!] : [items[0]!, items[1]!];
+}
 
 // The Astro front end of these sites is hydrated entirely from a public JSON
 // API on `api.<host>`, so nothing here parses markup.
@@ -101,10 +129,10 @@ export abstract class VComicsGeneric implements ExtensionImpl<typeof basePbConfi
   }
 
   async getDiscoverSections(): Promise<DiscoverSection[]> {
-    return RAILS.map((rail, index) => ({
+    return RAILS.map((rail) => ({
       id: rail.id,
       title: rail.title,
-      type: index === 0 ? DiscoverSectionType.featured : DiscoverSectionType.simpleCarousel,
+      type: rail.featured ? DiscoverSectionType.featured : DiscoverSectionType.simpleCarousel,
     }));
   }
 
@@ -123,7 +151,11 @@ export abstract class VComicsGeneric implements ExtensionImpl<typeof basePbConfi
 
     const items: DiscoverSectionItem[] = response.posts.map((post) =>
       section.type === DiscoverSectionType.featured
-        ? { ...this.itemBase(post), type: "featuredCarouselItem" as const }
+        ? {
+            ...this.itemBase(post),
+            type: "featuredCarouselItem" as const,
+            ...(infoItems(post) ? { infoItems: infoItems(post)! } : {}),
+          }
         : {
             ...this.itemBase(post),
             subtitle: post.seriesType,
