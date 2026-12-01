@@ -9,7 +9,7 @@ DanmeiNovel, ManhuaHot, SleepyTranslations, KSGroupScans, YakshaComics, S2Read,
 Tritinia (Madara) · EvaScans, MadaraScans, AthreaScans (Themesia/mangareader) ·
 LazyGirlTranslations, PandaTranslations, NoodleBrainSquad (src/lightnovel) ·
 ErisScans, WriterScans, GrimScans, KewnScans, MistScans (src/meowing) ·
-NyxScans, KenComics (src/vcomics) · KeroScans, DesireScans (src/kero) ·
+NyxScans, KenComics (src/vcomics) · DesireScans (src/kero) · KeroScans (own) ·
 RitharScans, ArtLapsa, KitsuneDawn (src/lwcomics) ·
 AquaReader, ArenaScans, LinkManga (Madara with custom skins) ·
 MangaMikan, ReadManhwas (src/mangaberri) · RenaScans, FroPi, NuviaToon, ManhwaH, ReadNovel
@@ -66,7 +66,7 @@ earlier "origin stalls under curl" note was transient; plain curl works.
 
 ### Next.js / RSC
 
-- done as src/kero: `/series?page=&q=&sort=latest|popular|newest&type=&status=&genre=a,b` (genre is comma-joined AND; repeating the key is ignored), details and chapters from the `"series"` record on `/series/comic/<slug>`, pages from `/series/comic/<slug>/chapter/<n>`. Read the RSC payload by JSON-parsing each `self.__next_f.push([1,"..."])` literal — unescaping the html by hand corrupts any string containing a quote. Page objects carry isEncrypted/hasFragments/hasStrips flags, which this refuses loudly rather than guessing at.
+- done as src/kero, now DesireScans only (keroscans.net left Next.js — see below): `/series?page=&q=&sort=latest|popular|newest&type=&status=&genre=a,b` (genre is comma-joined AND; repeating the key is ignored), details and chapters from the `"series"` record on `/series/comic/<slug>`, pages from `/series/comic/<slug>/chapter/<n>`. Read the RSC payload by JSON-parsing each `self.__next_f.push([1,"..."])` literal — unescaping the html by hand corrupts any string containing a quote. Page objects carry isEncrypted/hasFragments/hasStrips flags, which this refuses loudly rather than guessing at.
 - philiascans.org — `/series/<slug>`, reader `/read/<opaque-token>?lang=en`. The flight payload holds no chapter list and the app calls `/api/v1/internal/bot-verify`, so expect a gate in front of the data; fingerprint that endpoint before writing anything.
 - manhuatop.org — `/series/?sort=`, `/manhua/<slug>/chapter-<n>`, `/api/auth/session`; Cloudflare-gated
 - oriyami.com — `/manga|/manhwa|/manhua/<slug>`, chapters in the flight payload, `/library?q=`
@@ -142,12 +142,14 @@ as `infoItems` with a symbol each, never crammed above it in `supertitle`.
 so two is a hard ceiling — cap genres at two and let the type enforce it.
 
 **Done:** Webnex · MangaMikan (spotlight meta split into `92 ch` + two genres)
+· KeroScans (rebuilt off the new markup: Featured hero, Popular today, then
+Latest updates as dated chapter rows; 17/17 live)
 · vcomics = NyxScans, KenComics (Most Viewed featured, Latest below; layout
 change is NOT live-verified, see the API note below).
 
 **R1 — a latest feed is sitting in the featured slot.** 7 engines, 13 sites:
-FroPi (1), kero (2), ManhwaH (1), meowing (4), lightnovel (3), AthreaScans (1),
-LinkManga (1). Most of these pick the featured row by position
+FroPi (1), kero (1, DesireScans — KeroScans left the engine and is done),
+ManhwaH (1), meowing (4), lightnovel (3), AthreaScans (1), LinkManga (1). Most of these pick the featured row by position
 (`index === 0 ? DiscoverSectionType.featured : ...`), so grepping for a title
 next to the enum misses them — grep the positional pattern instead, then read
 the first entry of the rails array.
@@ -176,3 +178,36 @@ inside one section. `DiscoverSection` is `{id, title, subtitle, type}` through
 @paperback/types alpha.95, and the only chip renderer is the genres type, whose
 items must each be a `searchQuery`. See the `paperback-0-9-discover-has-no-chips`
 note.
+
+### Server-rendered rebuilds (ex-Next.js)
+
+- **keroscans.net left Next.js on or before 2026-12-01** for a server-rendered
+  Laravel app (Vite `/build/assets`, Alpine `x-data`, `ks-` classes, XSRF-TOKEN
+  and `keroscans-session` cookies). There is no `self.__next_f` any more, so the
+  old src/kero parser threw "No flight payload on the page" on every call.
+  Rebuilt as its own source in `src/KeroScans` (3.0.0). Series and chapter urls
+  kept their shape (`/series/comic/<slug>`, `.../chapter/<number>`), so library
+  entries survived. **DesireScans is still on the old Next.js stack**, so
+  src/kero stays as it is and now serves that one site.
+  - listings: `/series?page=&q(ignored)&sort=latest|added|popular|title_asc|title_desc|year`
+    plus `type`, `status`, `demographic`, `format`, `rating`, `year` and the
+    repeated keys `genre[]` / `tag[]`. 24 cards a page; the count sits in
+    `p[aria-live=polite]` as "120 series · page 1 of 5".
+  - **multi-value filters must repeat an encoded `genre%5B%5D=`**: a bare
+    repeated `genre=` keeps only the last value, and comma-joining 404s.
+  - title search is a different route: `/search?q=` (24 a page, takes the same
+    filters, needs a `q`, and matches fuzzily — a nonsense query still returns
+    a loose match). `q=` on `/series` is silently ignored.
+  - `/ranking?metric=&period=daily|weekly|monthly|all_time&type=` is a podium of
+    three plus `ol.ks-ranklist`, 50 entries, never paged.
+  - `/latest-updates?page=N` is 12 cards a page with per-card chapter rows and
+    exact `time[datetime]`. It prints no counter and links its next page as
+    `/?page=N+1#latest-updates`, so the highest `page=` on the page is the only
+    paging signal; the link is gone on the last page.
+  - series page: a `ComicSeries` JSON-LD block (name, alternateName, image,
+    genre, author, illustrator), type and status as `.ks-badge`, chapters as
+    `li[data-access] > a.ks-chapter[data-chapter-number]`, ten a page via
+    `?page=N&partial=chapters` (404 past the end, so page off `data-total`).
+  - `data-access="paid"` chapters cost coins, and their reader page answers 200
+    with `pages: 0` and no images.
+  - reader: `ol[data-pages] li.ks-page img` — plain webp, no referer, no token.
