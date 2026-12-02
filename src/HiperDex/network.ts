@@ -10,6 +10,11 @@ import {
 
 const SESSION_STATE_KEY = "hiperdex.session";
 
+// The runtime has no URL constructor.
+function hostOf(url: string): string {
+  return /^https?:\/\/([^/?#]+)/i.exec(url)?.[1] ?? url;
+}
+
 export class HiperDexInterceptor extends PaperbackInterceptor {
   private readonly domain: string;
 
@@ -62,27 +67,35 @@ export class HiperDexInterceptor extends PaperbackInterceptor {
   ): Promise<ArrayBuffer> {
     this.rememberSession(response);
 
-    const challenged =
-      response.headers?.["cf-mitigated"] === "challenge" ||
-      (response.status === 403 &&
-        /just a moment|challenge-platform|attention required|cf-chl/i.test(
-          Application.arrayBufferToUTF8String(data),
-        ));
+    const mitigated = response.headers?.["cf-mitigated"] === "challenge";
 
-    if (challenged) {
-      // Point every challenge at the domain root, never the URL that failed:
-      // one shared URL collapses concurrent failures into a single prompt.
-      throw new CloudflareError(
-        {
-          url: this.domain,
-          method: "GET",
-          headers: {
-            referer: `${this.domain}/`,
-            "user-agent": await Application.getDefaultUserAgent(),
+    if (mitigated || response.status === 403) {
+      const body = mitigated ? "" : Application.arrayBufferToUTF8String(data);
+
+      if (mitigated || /just a moment|challenge-platform|cf-chl|__cf_chl/i.test(body)) {
+        // Point every challenge at the domain root, never the URL that failed:
+        // one shared URL collapses concurrent failures into a single prompt.
+        throw new CloudflareError(
+          {
+            url: this.domain,
+            method: "GET",
+            headers: {
+              referer: `${this.domain}/`,
+              "user-agent": await Application.getDefaultUserAgent(),
+            },
           },
-        },
-        "Bot verification detected, bypass it to continue!",
-      );
+          "Bot verification detected, bypass it to continue!",
+        );
+      }
+
+      // A firewall block is not a challenge: there is nothing to solve, so
+      // asking for a bypass that can never finish reads as a broken extension
+      // instead of a blocked host.
+      if (/sorry, you have been blocked|error code: 1020|attention required/i.test(body)) {
+        throw new Error(
+          `${hostOf(request.url)} is refusing every request at its firewall. There is no verification to complete - the site has to lift the block.`,
+        );
+      }
     }
 
     // 401 and 403 carry a JSON body the API client reads, so let them through.

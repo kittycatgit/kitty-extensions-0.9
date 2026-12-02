@@ -128,7 +128,7 @@ export function parseMangaDetails(
     mangaInfo: {
       primaryTitle: series.title?.trim() || series.slug,
       secondaryTitles: normaliseTitles(series.alternativeTitles),
-      thumbnailUrl: series.coverUrl ?? "",
+      thumbnailUrl: series.coverUrl || `${domain}/_no-cover.png`,
       synopsis: (series.synopsis ?? "").trim(),
       contentRating: contentRatingOf(series.contentRating),
       status: statusOf(series.status),

@@ -211,3 +211,18 @@ note.
   - `data-access="paid"` chapters cost coins, and their reader page answers 200
     with `pages: 0` and no images.
   - reader: `ol[data-pages] li.ks-page img` — plain webp, no referer, no token.
+
+## Blocked at the site, not in the extension
+
+- **hiperdex.tv** (2026-12-03) — the app and its tRPC API are healthy: search,
+  series, chapter lists and `reader.chapterPages` all answer, and the baked
+  `x-cfg-auth` token is still the one the site sends. Both media hosts,
+  `cloud-7.r2d2storage.com` (covers) and `i1.r2d2storage.com` (pages), answer
+  **Cloudflare 1020 "Sorry, you have been blocked"** to everything — the site's
+  own reader in a normal browser fired 203 image requests and loaded none, and
+  an unrelated host in Europe gets the same 403, so it is not an IP block.
+  `i2`/`i3` do not resolve and there is no second CDN; hiperdex.com/.net/.me are
+  the same app, not mirrors with other media. Nothing to fix here until the site
+  lifts it. A 1020 is **not** a solvable challenge, so the interceptor now
+  reports it as a plain refusal instead of asking for a bypass that can never
+  finish.
