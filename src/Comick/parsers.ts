@@ -105,10 +105,17 @@ export function statusOf(code: number | null | undefined): string | undefined {
   return PUBLICATION.find((status) => status.id === String(code))?.title;
 }
 
+// English first. The site's own default title is usually the romanised Japanese
+// one, so an English entry wins: the one marked default, else the first, which
+// is the order MangaDex lists them in and puts the best-known name at the front.
 export function primaryTitle(card: ComicCard): string {
+  const english = (card.md_titles ?? []).filter(
+    (title) => title.lang === "en" && (title.title ?? "").trim(),
+  );
   const preferred =
-    card.md_titles?.find((title) => title.is_default && title.title)?.title ??
-    card.md_titles?.find((title) => title.lang === "en" && title.title)?.title;
+    english.find((title) => title.is_default)?.title ??
+    english[0]?.title ??
+    card.md_titles?.find((title) => title.is_default && title.title)?.title;
 
   return (preferred ?? card.title ?? "").trim() || (card.hid ?? "Untitled");
 }
