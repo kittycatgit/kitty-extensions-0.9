@@ -60,6 +60,19 @@ export type ToonTopChapter = {
   views?: number;
 };
 
+// A row of the API's home rails, which spells its fields in snake case.
+export type ToonTopFeedItem = {
+  id: string;
+  url: string;
+  name: string;
+  slug: string;
+  cover?: string;
+  summary?: string;
+  rating?: number;
+  is_adult?: boolean;
+  stats?: { views?: number; bookmarks_count?: number; chapters_count?: number };
+};
+
 export type ToonTopChapterFeed = {
   data?: { chapters?: ToonTopChapter[] };
 };
@@ -100,11 +113,11 @@ export const RANKED_SECTIONS: {
   { id: "mostBookmarked", title: "Most Bookmarked", by: "bookmarksCount" },
 ];
 
-// `prop` is the key each section sits under in the home page's embedded props.
-export const HOME_SECTIONS: { id: string; title: string; prop: string }[] = [
-  { id: "hero", title: "Featured", prop: "heroItems" },
-  { id: "trending", title: "Trending", prop: "trendingItems" },
-  { id: "popular", title: "Popular", prop: "popularItems" },
-  { id: "rising", title: "Rising", prop: "risingItems" },
-  { id: "topUpdate", title: "Top Updates", prop: "topUpdateItems" },
+// `feed` is the key each rail sits under in the API's home feed.
+export const HOME_SECTIONS: { id: string; title: string; feed: string }[] = [
+  { id: "hero", title: "Featured", feed: "hero" },
+  { id: "trending", title: "Trending", feed: "trending" },
+  { id: "popular", title: "Popular", feed: "popular" },
+  { id: "rising", title: "Rising", feed: "rising" },
+  { id: "topUpdate", title: "Top Updates", feed: "top_update" },
 ];

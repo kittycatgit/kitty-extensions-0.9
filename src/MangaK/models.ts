@@ -61,6 +61,19 @@ export type MangaKChapter = {
   group?: string | null;
 };
 
+// A row of the API's home rails, which spells its fields in snake case.
+export type MangaKFeedItem = {
+  id: string;
+  url: string;
+  name: string;
+  slug: string;
+  cover?: string;
+  summary?: string;
+  rating?: number;
+  is_adult?: boolean;
+  stats?: { views?: number; bookmarks_count?: number; chapters_count?: number };
+};
+
 export type MangaKChapterFeed = {
   data?: { chapters?: MangaKChapter[] };
 };
@@ -145,14 +158,15 @@ export const FORMATS: Option[] = [
   { id: "web-comic", title: "Web Comic" },
 ];
 
-// `prop` is the key each rail sits under in the home page's embedded props.
-export const HOME_SECTIONS: { id: string; title: string; prop: string }[] = [
-  { id: "hero", title: "Featured", prop: "heroItems" },
-  { id: "trending", title: "Trending", prop: "trendingItems" },
-  { id: "popular", title: "Popular", prop: "popularItems" },
-  { id: "rising", title: "Rising", prop: "risingItems" },
-  { id: "topUpdate", title: "Top Updates", prop: "topUpdateItems" },
-  { id: "newManga", title: "New Series", prop: "newMangaItems" },
+// `feed` is the key a rail sits under in the API's home feed; New Series is still
+// embedded in the home page itself.
+export const HOME_SECTIONS: { id: string; title: string; feed?: string }[] = [
+  { id: "hero", title: "Featured", feed: "hero" },
+  { id: "trending", title: "Trending", feed: "trending" },
+  { id: "popular", title: "Popular", feed: "popular" },
+  { id: "rising", title: "Rising", feed: "rising" },
+  { id: "topUpdate", title: "Top Updates", feed: "top_update" },
+  { id: "newManga", title: "New Series" },
 ];
 
 // Ranked by the site's search sorts, so these page like any search.

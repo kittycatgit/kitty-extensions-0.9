@@ -30,6 +30,7 @@ import {
   SORTING_OPTIONS,
   type ToonTopChapter,
   type ToonTopChapterFeed,
+  type ToonTopFeedItem,
   type ToonTopItem,
   type ToonTopPagination,
   type ToonTopRef,
@@ -87,8 +88,16 @@ class ToonTopExtension implements ExtensionImpl<typeof pbconfigType> {
     for (const force of [false, true]) {
       const buildId = await this.getBuildId(force);
       try {
-        const body = await this.getText(`${DOMAIN}/_next/data/${buildId}/${path}${query}`);
-        return (JSON.parse(body) as { pageProps: T }).pageProps;
+        const url = `${DOMAIN}/_next/data/${buildId}`;
+        const body = await this.getText(`${url}/${path}${query}`);
+        const props = (JSON.parse(body) as { pageProps: T & { __N_REDIRECT?: string } }).pageProps;
+        if (!props.__N_REDIRECT) {
+          return props;
+        }
+
+        // Titles live at /titles/<id>-<slug> now; the bare slug answers with where to go.
+        const moved = await this.getText(`${url}${props.__N_REDIRECT}.json`);
+        return (JSON.parse(moved) as { pageProps: T }).pageProps;
       } catch (error) {
         if (force) {
           throw error;
@@ -131,9 +140,9 @@ class ToonTopExtension implements ExtensionImpl<typeof pbconfigType> {
     }
 
     try {
-      const home = await this.getPageProps<Record<string, unknown>>("home.json");
+      const home = await this.getHomeRails();
       for (const section of HOME_SECTIONS) {
-        absorb(home[section.prop] as ToonTopItem[] | undefined);
+        absorb(home[section.feed]);
       }
     } catch {
       // Optional widening only.
@@ -141,6 +150,16 @@ class ToonTopExtension implements ExtensionImpl<typeof pbconfigType> {
 
     this.pool = { at: Date.now(), items };
     return items;
+  }
+
+  // The site loads these rails from its API after the page, so the page props lack them.
+  private async getHomeRails(): Promise<Record<string, ToonTopItem[]>> {
+    const sections = HOME_SECTIONS.map((section) => section.feed).filter(Boolean);
+    const body = await this.getText(`${API_DOMAIN}/titles/home?sections=${sections.join(",")}`);
+    const data = (JSON.parse(body) as { data?: Record<string, ToonTopFeedItem[]> }).data ?? {};
+    return Object.fromEntries(
+      Object.entries(data).map(([key, rows]) => [key, rows.map((row) => fromFeed(row))]),
+    );
   }
 
   private toSearchResult(item: ToonTopItem): SearchResultItem {
@@ -253,14 +272,18 @@ class ToonTopExtension implements ExtensionImpl<typeof pbconfigType> {
   }
 
   async getChapterDetails(chapter: Chapter): Promise<ChapterDetails> {
-    const props = await this.getPageProps<{ initialChapter: { images?: string[] } }>(
-      `${chapter.sourceManga.mangaId}/${chapter.chapterId}.json`,
-    );
+    const props = await this.getPageProps<{
+      initialChapter: { images?: string[]; pages?: { url?: string }[] };
+    }>(`${chapter.sourceManga.mangaId}/${chapter.chapterId}.json`);
+
+    const images = props.initialChapter.images?.length
+      ? props.initialChapter.images
+      : (props.initialChapter.pages ?? []).map((page) => page.url ?? "");
 
     return {
       id: chapter.chapterId,
       mangaId: chapter.sourceManga.mangaId,
-      pages: (props.initialChapter.images ?? []).filter((page) => !!page),
+      pages: images.filter((page) => !!page),
     };
   }
 
@@ -391,8 +414,7 @@ class ToonTopExtension implements ExtensionImpl<typeof pbconfigType> {
         .slice(0, 40);
     } else if (home) {
       // Every home rail is delivered in one payload, so it does not paginate.
-      const props = await this.getPageProps<Record<string, ToonTopItem[]>>("home.json");
-      items = props[home.prop] ?? [];
+      items = (await this.getHomeRails())[home.feed] ?? [];
     } else {
       const props = await this.getPageProps<{
         items?: ToonTopItem[];
@@ -465,6 +487,16 @@ function scoreOf(item: ToonTopItem, by: keyof ToonTopStats | "rating"): number {
   }
 
   return item.stats?.[by] ?? 0;
+}
+
+function fromFeed(row: ToonTopFeedItem): ToonTopItem {
+  const count = row.stats?.chapters_count;
+  return {
+    ...row,
+    isAdult: row.is_adult,
+    stats: { views: row.stats?.views, bookmarksCount: row.stats?.bookmarks_count },
+    ...(count ? { displayChapters: `${count} chapters` } : {}),
+  };
 }
 
 function hasMore(pagination: ToonTopPagination | undefined, page: number): boolean {

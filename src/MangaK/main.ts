@@ -31,6 +31,7 @@ import {
   SORTING_OPTIONS,
   type MangaKChapter,
   type MangaKChapterFeed,
+  type MangaKFeedItem,
   type MangaKItem,
   type MangaKMetadata,
   type MangaKPagination,
@@ -89,8 +90,16 @@ class MangaKExtension implements ExtensionImpl<typeof pbconfigType> {
     for (const force of [false, true]) {
       const buildId = await this.getBuildId(force);
       try {
-        const body = await this.getText(`${DOMAIN}/_next/data/${buildId}/${path}${query}`);
-        return (JSON.parse(body) as { pageProps: T }).pageProps;
+        const url = `${DOMAIN}/_next/data/${buildId}`;
+        const body = await this.getText(`${url}/${path}${query}`);
+        const props = (JSON.parse(body) as { pageProps: T & { __N_REDIRECT?: string } }).pageProps;
+        if (!props.__N_REDIRECT) {
+          return props;
+        }
+
+        // Titles live at /titles/<id>-<slug> now; the bare slug answers with where to go.
+        const moved = await this.getText(`${url}${props.__N_REDIRECT}.json`);
+        return (JSON.parse(moved) as { pageProps: T }).pageProps;
       } catch (error) {
         if (force) {
           throw error;
@@ -99,6 +108,16 @@ class MangaKExtension implements ExtensionImpl<typeof pbconfigType> {
     }
 
     throw new Error(`Unable to load ${path}`);
+  }
+
+  // The site loads these rails from its API after the page, so the page props lack them.
+  private async getHomeRails(): Promise<Record<string, MangaKItem[]>> {
+    const sections = HOME_SECTIONS.map((section) => section.feed).filter(Boolean);
+    const body = await this.getText(`${API_DOMAIN}/titles/home?sections=${sections.join(",")}`);
+    const data = (JSON.parse(body) as { data?: Record<string, MangaKFeedItem[]> }).data ?? {};
+    return Object.fromEntries(
+      Object.entries(data).map(([key, rows]) => [key, rows.map((row) => fromFeed(row))]),
+    );
   }
 
   private toSearchResult(item: MangaKItem): SearchResultItem {
@@ -245,7 +264,7 @@ class MangaKExtension implements ExtensionImpl<typeof pbconfigType> {
       return this.genreCache;
     }
 
-    const props = await this.getPageProps<{ genres?: MangaKRef[] }>("latest.json");
+    const props = await this.getPageProps<{ genres?: MangaKRef[] }>("genres.json");
     this.genreCache = (props.genres ?? []).filter((genre) => genre?.slug && genre.name);
     return this.genreCache;
   }
@@ -385,8 +404,10 @@ class MangaKExtension implements ExtensionImpl<typeof pbconfigType> {
 
     if (home) {
       // Every home rail is delivered in one payload, so it does not paginate.
-      const props = await this.getPageProps<Record<string, MangaKItem[]>>("home.json");
-      items = props[home.prop] ?? [];
+      items = home.feed
+        ? ((await this.getHomeRails())[home.feed] ?? [])
+        : ((await this.getPageProps<{ newMangaItems?: MangaKItem[] }>("home.json")).newMangaItems ??
+          []);
     } else if (ranked) {
       const props = await this.getPageProps<SearchListing>(
         "search.json",
@@ -460,6 +481,16 @@ function chapterNumber(entry: { name: string; slug?: string }): number {
 
 function capitalize(value: string): string {
   return value ? value.charAt(0).toUpperCase() + value.slice(1) : value;
+}
+
+function fromFeed(row: MangaKFeedItem): MangaKItem {
+  const count = row.stats?.chapters_count;
+  return {
+    ...row,
+    isAdult: row.is_adult,
+    stats: { views: row.stats?.views, bookmarksCount: row.stats?.bookmarks_count },
+    ...(count ? { displayChapters: `${count} chapters` } : {}),
+  };
 }
 
 function hasMore(pagination: MangaKPagination | undefined, page: number): boolean {
