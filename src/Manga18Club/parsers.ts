@@ -140,6 +140,14 @@ export function parseMangaDetails($: CheerioAPI, mangaId: string, domain: string
   };
 }
 
+// Chapter rows give the day only, as DD-MM-YYYY, which `new Date` misreads or rejects.
+function parseChapterDate(text: string): Date | undefined {
+  const match = /^(\d{1,2})-(\d{1,2})-(\d{4})$/.exec(text.trim());
+  return match
+    ? new Date(Date.UTC(Number(match[3]), Number(match[2]) - 1, Number(match[1])))
+    : undefined;
+}
+
 // The detail page carries the whole chapter list, newest first. Chapter slugs are
 // not uniform within one title (`chapter-12`, `chap-152`, `chap-129-5`), so rows
 // are matched by their class, not by the slug.
@@ -164,12 +172,15 @@ export function parseChapters($: CheerioAPI, sourceManga: SourceManga): Chapter[
         (slugNumber ? `${slugNumber[1]}${slugNumber[2] ? `.${slugNumber[2]}` : ""}` : NaN),
     );
 
+    const publishDate = parseChapterDate($(element).siblings("p.chapter_info").first().text());
+
     chapters.push({
       chapterId,
       sourceManga,
       langCode: "en",
       chapNum: isNaN(chapNum) ? chapters.length + 1 : chapNum,
       ...(title ? { title } : {}),
+      ...(publishDate ? { publishDate } : {}),
     });
   }
 
