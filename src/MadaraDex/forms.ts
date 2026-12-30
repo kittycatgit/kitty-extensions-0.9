@@ -6,6 +6,7 @@ import {
   closureSelector,
   Form,
   InputRow,
+  LabelRow,
   Section,
   SelectRow,
   ToggleRow,
@@ -14,6 +15,7 @@ import {
   type Tag,
 } from "@paperback/types";
 
+import { describeLastCheck } from "./bypass";
 import {
   MATCH_OPTIONS,
   NSFW_OPTIONS,
@@ -141,6 +143,9 @@ export class MadaraDexSettingsForm extends Form {
           }),
         ],
       ),
+      Section({ id: "check" }, [
+        LabelRow("lastCheck", { title: "Last bot check", subtitle: describeLastCheck() }),
+      ]),
     ];
   }
 }

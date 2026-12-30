@@ -1,16 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Copyright © 2026 kittycatgit */
 
-import {
-  CloudflareError,
-  PaperbackInterceptor,
-  type Request,
-  type Response,
-} from "@paperback/types";
+import { PaperbackInterceptor, type Request, type Response } from "@paperback/types";
 
-import { bypassCookies } from "./bypass";
+import { bypassCookies, checkRequired } from "./bypass";
 import { DOMAIN } from "./models";
 import type { ChapterAccess } from "./reader";
+
+const CHAPTER_URL = /\/title\/[^/?#]+\/[^/?#]+/;
 
 export class MadaraDexInterceptor extends PaperbackInterceptor {
   private readonly access: ChapterAccess;
@@ -34,22 +31,16 @@ export class MadaraDexInterceptor extends PaperbackInterceptor {
   }
 
   override async interceptResponse(
-    _request: Request,
+    request: Request,
     response: Response,
     data: ArrayBuffer,
   ): Promise<ArrayBuffer> {
     if (response.headers?.["cf-mitigated"] === "challenge") {
-      throw new CloudflareError(
-        {
-          url: DOMAIN,
-          method: "GET",
-          headers: {
-            referer: `${DOMAIN}/`,
-            "user-agent": await Application.getDefaultUserAgent(),
-          },
-        },
-        "Bot verification detected, bypass it to continue!",
-      );
+      // A check met on a chapter has to be finished on that chapter's page.
+      const referer = request.headers?.["referer"] ?? "";
+      const chapter = [request.url, referer].find((url) => CHAPTER_URL.test(url));
+      const path = request.url.slice(DOMAIN.length).split("?")[0];
+      throw await checkRequired(chapter ?? DOMAIN, `Cloudflare challenge on ${path}`);
     }
     return data;
   }

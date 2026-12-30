@@ -2,9 +2,8 @@
 /* Copyright © 2026 kittycatgit */
 
 import { p256 } from "@noble/curves/nist.js";
-import { CloudflareError } from "@paperback/types";
 
-import { takeFreshBypass } from "./bypass";
+import { checkRequired } from "./bypass";
 import { DOMAIN } from "./models";
 
 const ACCESS_URL = `${DOMAIN}/mdx-reader-access/`;
@@ -63,7 +62,7 @@ export class ChapterAccess {
     });
     const { challenge, turnstileRequired } = begin.data ?? {};
     if (!challenge || turnstileRequired !== false) {
-      throw await this.checkRequired(chapterUrl, "a new check is required");
+      throw await checkRequired(chapterUrl, "a new check is required");
     }
 
     const result = await this.request(claim, chapterUrl, {
@@ -76,7 +75,7 @@ export class ChapterAccess {
     });
     const { grant, serverTime, pages } = result.data ?? {};
     if (!grant || !serverTime || !pages?.length) {
-      throw await this.checkRequired(chapterUrl, "no images were granted");
+      throw await checkRequired(chapterUrl, "no images were granted");
     }
 
     const clockOffset = serverTime - Date.now() / 1000;
@@ -145,34 +144,9 @@ export class ChapterAccess {
     }
     if (!reply?.success) {
       const step = fields["reader_step"];
-      throw await this.checkRequired(chapterUrl, `${step} answered ${response.status}`);
+      throw await checkRequired(chapterUrl, `${step} answered ${response.status}`);
     }
     return reply;
-  }
-
-  // The check only exists on chapter pages, so the banner has to open one.
-  private async checkRequired(chapterUrl: string, reason: string): Promise<Error> {
-    const bypass = takeFreshBypass();
-    if (bypass) {
-      const names = (list: string[]) => list.join(", ") || "none";
-      return new Error(
-        `MadaraDex refused this chapter right after the check (${reason}). ` +
-          `Cookies received: ${names(Object.keys(bypass.cookies))}. ` +
-          `Storage received: ${names(bypass.storageKeys)}.`,
-      );
-    }
-
-    return new CloudflareError(
-      {
-        url: chapterUrl,
-        method: "GET",
-        headers: {
-          referer: `${DOMAIN}/`,
-          "user-agent": await Application.getDefaultUserAgent(),
-        },
-      },
-      "Bot verification detected, bypass it to continue!",
-    );
   }
 
   // The app's own crypto.subtle has no ECDSA.

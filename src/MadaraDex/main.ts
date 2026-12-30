@@ -227,8 +227,17 @@ class MadaraDexExtension implements ExtensionImpl<typeof pbconfig> {
     cookies: Cookie[],
     localStorage: Record<string, string>,
   ): Promise<void> {
-    saveBypass(cookies, localStorage);
-    for (const cookie of cookies) {
+    this.keepCookies(cookies, Object.keys(localStorage ?? {}));
+  }
+
+  // Older app builds report a finished check here instead.
+  async saveCloudflareBypassCookies(cookies: Cookie[]): Promise<void> {
+    this.keepCookies(cookies, []);
+  }
+
+  private keepCookies(cookies: Cookie[], storageKeys: string[]): void {
+    saveBypass(cookies, storageKeys);
+    for (const cookie of cookies ?? []) {
       if (!cookie.expires || cookie.expires.getTime() > Date.now()) {
         this.cookieStorage.setCookie(cookie);
       }
