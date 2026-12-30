@@ -3,7 +3,7 @@
 
 import { PaperbackInterceptor, type Request, type Response } from "@paperback/types";
 
-import { bypassCookies, checkRequired } from "./bypass";
+import { bypassCookies, checkRequired, userAgent } from "./bypass";
 import { DOMAIN } from "./models";
 import type { ChapterAccess } from "./reader";
 
@@ -21,7 +21,7 @@ export class MadaraDexInterceptor extends PaperbackInterceptor {
     request.headers = {
       referer: `${DOMAIN}/`,
       ...request.headers,
-      "user-agent": await Application.getDefaultUserAgent(),
+      "user-agent": await userAgent(),
       ...this.access.imageHeaders(request.url),
     };
     if (request.url.startsWith(`${DOMAIN}/`)) {

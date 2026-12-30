@@ -7,6 +7,7 @@ import { DOMAIN } from "./models";
 
 const BYPASS_KEY = "madaradex.bypass";
 const REFUSAL_KEY = "madaradex.refusal";
+const AGENT_KEY = "madaradex.agent";
 const FRESH_MS = 5 * 60 * 1000;
 
 interface Bypass {
@@ -27,6 +28,35 @@ function loadBypass(): Bypass | undefined {
 
 function list(names: string[]): string {
   return names.join(", ") || "none";
+}
+
+/** The app's web view agent once known; the pass is only good for the agent that earned it. */
+export async function userAgent(): Promise<string> {
+  const stored = Application.getState(AGENT_KEY);
+  return typeof stored === "string" && stored ? stored : await Application.getDefaultUserAgent();
+}
+
+// Never call this from an interceptor: the web view hangs there.
+export async function learnUserAgent(): Promise<void> {
+  if (Application.getState(AGENT_KEY)) {
+    return;
+  }
+
+  const { result } = await Application.executeInWebView({
+    source: { html: "<html></html>", baseUrl: DOMAIN, loadCSS: false, loadImages: false },
+    inject: "return navigator.userAgent;",
+    storage: { cookies: [] },
+  });
+  if (typeof result !== "string" || !result) {
+    throw new Error("Could not read the app's web view user agent");
+  }
+
+  Application.setState(result, AGENT_KEY);
+  // Anything kept so far was earned under another agent.
+  Application.setState(
+    { completedAt: 0, reported: true, cookies: {}, storageKeys: [] },
+    BYPASS_KEY,
+  );
 }
 
 // The shared cookie store loses cookies that carry no expiry, so what the
@@ -67,7 +97,7 @@ export async function checkRequired(url: string, reason: string): Promise<Error>
       method: "GET",
       headers: {
         referer: `${DOMAIN}/`,
-        "user-agent": await Application.getDefaultUserAgent(),
+        "user-agent": await userAgent(),
       },
     },
     `Bot verification detected, bypass it to continue! (${reason})`,
@@ -75,14 +105,16 @@ export async function checkRequired(url: string, reason: string): Promise<Error>
 }
 
 export function describeLastCheck(): string {
+  const agent = Application.getState(AGENT_KEY) as string | undefined;
   const bypass = loadBypass();
   const refusal = Application.getState(REFUSAL_KEY) as Refusal | undefined;
   const time = (at: number) => new Date(at).toISOString().slice(0, 19).replace("T", " ");
 
   return [
-    `Check finished: ${bypass ? time(bypass.completedAt) : "never reported by the app"}`,
+    `Check finished: ${bypass?.completedAt ? time(bypass.completedAt) : "never reported by the app"}`,
     `Cookies received: ${list(Object.keys(bypass?.cookies ?? {}))}`,
     `Storage received: ${list(bypass?.storageKeys ?? [])}`,
     `Last refusal: ${refusal ? `${time(refusal.at)} - ${refusal.reason}` : "none"}`,
+    `User agent: ${agent ?? "app default"}`,
   ].join("\n");
 }

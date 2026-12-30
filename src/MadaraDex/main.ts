@@ -22,7 +22,7 @@ import {
 } from "@paperback/types";
 import * as cheerio from "cheerio";
 
-import { saveBypass } from "./bypass";
+import { learnUserAgent, saveBypass } from "./bypass";
 import { MadaraDexSearchForm, MadaraDexSettingsForm, usePostIds } from "./forms";
 import {
   DEFAULT_SORT,
@@ -107,6 +107,7 @@ class MadaraDexExtension implements ExtensionImpl<typeof pbconfig> {
       if (!claim) {
         throw new Error(`No pages found for ${chapter.chapterId}`);
       }
+      await learnUserAgent();
       pages = await this.access.open(claim, url);
     }
 
