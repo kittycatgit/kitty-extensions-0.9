@@ -7,7 +7,7 @@ export default {
   // Same name as the Inkdex release, so its installs update to this one.
   name: "MadaraDex",
   description: "Extension that pulls content from madaradex.org.",
-  version: "3.0.0",
+  version: "4.0.0",
   icon: "icon.png",
   language: "en",
   contentRating: ContentRating.ADULT,

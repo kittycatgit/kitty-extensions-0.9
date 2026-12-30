@@ -22,6 +22,7 @@ import {
 } from "@paperback/types";
 import * as cheerio from "cheerio";
 
+import { saveBypass } from "./bypass";
 import { MadaraDexSearchForm, MadaraDexSettingsForm, usePostIds } from "./forms";
 import {
   DEFAULT_SORT,
@@ -221,7 +222,12 @@ class MadaraDexExtension implements ExtensionImpl<typeof pbconfig> {
     return { items, metadata: next };
   }
 
-  async cloudflareBypassCompleted(_request: Request, cookies: Cookie[]): Promise<void> {
+  async cloudflareBypassCompleted(
+    _request: Request,
+    cookies: Cookie[],
+    localStorage: Record<string, string>,
+  ): Promise<void> {
+    saveBypass(cookies, localStorage);
     for (const cookie of cookies) {
       if (!cookie.expires || cookie.expires.getTime() > Date.now()) {
         this.cookieStorage.setCookie(cookie);
