@@ -20,6 +20,7 @@ Paperback 0.9 extensions.
 - [KnoxT](https://knoxt.space) — novels
 - [LagoonScans](https://lagoonscans.com)
 - [LGBToon](https://lgbtoon.com) — BL/GL
+- [MadaraDex](https://madaradex.org) — 18+
 - [Manga18Club](https://manga18.club)
 - [manga3asq](https://3asq.online) — Arabic
 - [Mangaball](https://mangaball.net) — 18+
