@@ -8,6 +8,7 @@ import { DOMAIN } from "./models";
 const BYPASS_KEY = "madaradex.bypass";
 const REFUSAL_KEY = "madaradex.refusal";
 const AGENT_KEY = "madaradex.agent";
+const SENT_KEY = "madaradex.sent";
 const FRESH_MS = 5 * 60 * 1000;
 
 interface Bypass {
@@ -73,6 +74,11 @@ export function saveBypass(cookies: Cookie[], storageKeys: string[]): void {
   );
 }
 
+/** What actually left the app on the last chapter access request. */
+export function noteSent(cookieNames: string[], agent: string): void {
+  Application.setState({ cookieNames, agent }, SENT_KEY);
+}
+
 export function bypassCookies(): Record<string, string> {
   return loadBypass()?.cookies ?? {};
 }
@@ -108,6 +114,9 @@ export function describeLastCheck(): string {
   const agent = Application.getState(AGENT_KEY) as string | undefined;
   const bypass = loadBypass();
   const refusal = Application.getState(REFUSAL_KEY) as Refusal | undefined;
+  const sent = Application.getState(SENT_KEY) as
+    | { cookieNames: string[]; agent: string }
+    | undefined;
   const time = (at: number) => new Date(at).toISOString().slice(0, 19).replace("T", " ");
 
   return [
@@ -115,6 +124,7 @@ export function describeLastCheck(): string {
     `Cookies received: ${list(Object.keys(bypass?.cookies ?? {}))}`,
     `Storage received: ${list(bypass?.storageKeys ?? [])}`,
     `Last refusal: ${refusal ? `${time(refusal.at)} - ${refusal.reason}` : "none"}`,
-    `User agent: ${agent ?? "app default"}`,
+    `Sent cookies: ${sent ? list(sent.cookieNames) : "nothing sent yet"}`,
+    `Sent user agent: ${sent?.agent ?? agent ?? "app default"}`,
   ].join("\n");
 }

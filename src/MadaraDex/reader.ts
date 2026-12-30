@@ -132,9 +132,10 @@ export class ChapterAccess {
       throw new Error("MadaraDex is limiting chapter requests. Wait a minute and try again.");
     }
 
+    const body = Application.arrayBufferToUTF8String(buffer);
     let reply: AccessReply | undefined;
     try {
-      reply = JSON.parse(Application.arrayBufferToUTF8String(buffer)) as AccessReply;
+      reply = JSON.parse(body) as AccessReply;
     } catch {
       // A refusal comes back as an HTML page.
     }
@@ -144,7 +145,18 @@ export class ChapterAccess {
     }
     if (!reply?.success) {
       const step = fields["reader_step"];
-      throw await checkRequired(chapterUrl, `${step} answered ${response.status}`);
+      // Say what the answer was, so a firewall page and the site's own refusal read apart.
+      const said = body
+        .replace(/<(script|style)[\s\S]*?<\/\1>/gi, " ")
+        .replace(/<[^>]*>/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 140);
+      const kind = response.headers?.["content-type"] ?? "no content type";
+      throw await checkRequired(
+        chapterUrl,
+        `${step} answered ${response.status}, ${kind}: ${said || "empty body"}`,
+      );
     }
     return reply;
   }

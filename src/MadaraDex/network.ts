@@ -3,7 +3,7 @@
 
 import { PaperbackInterceptor, type Request, type Response } from "@paperback/types";
 
-import { bypassCookies, checkRequired, userAgent } from "./bypass";
+import { bypassCookies, checkRequired, noteSent, userAgent } from "./bypass";
 import { DOMAIN } from "./models";
 import type { ChapterAccess } from "./reader";
 
@@ -26,6 +26,9 @@ export class MadaraDexInterceptor extends PaperbackInterceptor {
     };
     if (request.url.startsWith(`${DOMAIN}/`)) {
       request.cookies = { ...bypassCookies(), ...request.cookies };
+    }
+    if (request.url.includes("/mdx-reader-access/")) {
+      noteSent(Object.keys(request.cookies ?? {}), request.headers["user-agent"] ?? "");
     }
     return request;
   }
