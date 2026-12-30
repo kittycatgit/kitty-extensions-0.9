@@ -24,7 +24,7 @@ export class MadaraDexInterceptor extends PaperbackInterceptor {
       referer: `${DOMAIN}/`,
       ...request.headers,
       "user-agent": await Application.getDefaultUserAgent(),
-      ...(await this.access.imageHeaders(request.url)),
+      ...this.access.imageHeaders(request.url),
     };
     return request;
   }

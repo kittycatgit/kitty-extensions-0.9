@@ -18,6 +18,7 @@
     "prepare": "husky"
   },
   "devDependencies": {
+    "@noble/curves": "^2.5.2",
     "@paperback/toolchain": "^1.0.0-alpha.92",
     "@paperback/types": "^1.0.0-alpha.92",
     "@types/aes-js": "^3.1.4",

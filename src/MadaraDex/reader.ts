@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Copyright © 2026 kittycatgit */
 
+import { p256 } from "@noble/curves/nist.js";
 import { CloudflareError } from "@paperback/types";
 
 import { DOMAIN } from "./models";
@@ -40,33 +41,18 @@ function base64url(bytes: Uint8Array): string {
   return out;
 }
 
-/** WebCrypto signs as raw r|s, the site reads DER. */
-function toDer(raw: Uint8Array): Uint8Array {
-  const integer = (value: Uint8Array): number[] => {
-    let start = 0;
-    while (start < value.length - 1 && value[start] === 0) {
-      start++;
-    }
-    const part = Array.from(value.subarray(start));
-    if (part[0]! & 0x80) {
-      part.unshift(0);
-    }
-    return [2, part.length, ...part];
-  };
-  const pair = [...integer(raw.subarray(0, 32)), ...integer(raw.subarray(32))];
-  return new Uint8Array([0x30, pair.length, ...pair]);
-}
-
-function utf8(text: string): Uint8Array<ArrayBuffer> {
-  return new Uint8Array(new TextEncoder().encode(text));
-}
+// DER header of an uncompressed P-256 public key.
+const SPKI_HEADER = [
+  0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a,
+  0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+];
 
 /**
  * Asks the site for a chapter's images. The site decides whether a check is
  * needed; when it is, the reader completes it from the app's own banner.
  */
 export class ChapterAccess {
-  private keys?: Promise<{ publicKey: string; signKey: CryptoKey }>;
+  private keys?: { publicKey: string; secretKey: Uint8Array };
   private readonly images = new Map<string, ImageAccess>();
 
   async open(claim: string, chapterUrl: string): Promise<string[]> {
@@ -82,7 +68,7 @@ export class ChapterAccess {
     const result = await this.request(claim, chapterUrl, {
       reader_step: "grant",
       chapter_challenge: challenge,
-      reader_signature: await this.sign(
+      reader_signature: this.sign(
         ["reader-document-challenge-v1", DOMAIN, claim, challenge].join("|"),
       ),
       "cf-turnstile-response": "",
@@ -100,7 +86,7 @@ export class ChapterAccess {
   }
 
   /** Headers for one page image, or nothing when the URL is not one of ours. */
-  async imageHeaders(url: string): Promise<Record<string, string>> {
+  imageHeaders(url: string): Record<string, string> {
     const path = url.startsWith(DOMAIN + IMAGE_PREFIX) ? url.slice(DOMAIN.length) : "";
     const image = this.images.get(path);
     if (!image) {
@@ -112,7 +98,7 @@ export class ChapterAccess {
     const nonce = Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) =>
       byte.toString(16).padStart(2, "0"),
     ).join("");
-    const signature = await this.sign(
+    const signature = this.sign(
       ["reader-image-v1", grant.split(".")[1], timestamp, nonce, path].join("|"),
     );
 
@@ -127,7 +113,7 @@ export class ChapterAccess {
     chapterUrl: string,
     fields: Record<string, string>,
   ): Promise<AccessReply> {
-    const { publicKey } = await this.readerKeys();
+    const { publicKey } = this.readerKeys();
     const form = { chapter_claim: claim, reader_public_key: publicKey, ...fields };
     const [response, buffer] = await Application.scheduleRequest({
       url: ACCESS_URL,
@@ -177,25 +163,18 @@ export class ChapterAccess {
     );
   }
 
-  private readerKeys(): Promise<{ publicKey: string; signKey: CryptoKey }> {
-    this.keys ??= (async () => {
-      const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, [
-        "sign",
-        "verify",
-      ]);
-      const spki = await crypto.subtle.exportKey("spki", pair.publicKey);
-      return { publicKey: base64url(new Uint8Array(spki)), signKey: pair.privateKey };
-    })();
+  // The app's own crypto.subtle has no ECDSA.
+  private readerKeys(): { publicKey: string; secretKey: Uint8Array } {
+    if (!this.keys) {
+      const { secretKey } = p256.keygen();
+      const point = p256.getPublicKey(secretKey, false);
+      this.keys = { publicKey: base64url(new Uint8Array([...SPKI_HEADER, ...point])), secretKey };
+    }
     return this.keys;
   }
 
-  private async sign(message: string): Promise<string> {
-    const { signKey } = await this.readerKeys();
-    const raw = await crypto.subtle.sign(
-      { name: "ECDSA", hash: "SHA-256" },
-      signKey,
-      utf8(message),
-    );
-    return base64url(toDer(new Uint8Array(raw)));
+  private sign(message: string): string {
+    const { secretKey } = this.readerKeys();
+    return base64url(p256.sign(new TextEncoder().encode(message), secretKey, { format: "der" }));
   }
 }
