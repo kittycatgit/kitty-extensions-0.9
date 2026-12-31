@@ -6,18 +6,17 @@ import type { Protection } from "./reader";
 
 // The check scores the page it sits on, so the page is a real one: a language,
 // a title, a viewport and a box with a size, not an empty body.
+// The widget is rendered inside a real load of the chapter itself, not on a
+// page the app hands the view out of nowhere: same origin, so the frame is
+// ours to write into, but with the chapter's own navigation behind it.
 const HOST_HTML =
   '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">' +
   '<meta name="viewport" content="width=device-width,initial-scale=1">' +
   "<title>Verify chapter access</title>" +
-  "<style>html,body{margin:0;min-height:100vh;background:#13131a;color:#eee;" +
-  "font:16px/1.5 -apple-system,system-ui,sans-serif}main{padding:24px}" +
-  "#mdx-check{min-width:300px;min-height:65px;margin-top:16px}</style></head>" +
-  "<body><main><h1>Verify chapter access</h1><p>Checking this device.</p>" +
-  '<div id="mdx-check"></div></main></body></html>';
+  "<style>html,body{margin:0;height:100%}iframe{display:block;width:100%;" +
+  "height:100%;border:0}</style></head>" +
+  '<body><iframe id="mdx-frame"></iframe></body></html>';
 
-// The app kills an injected script of its own accord, so the check gives up
-// well before that: a silent pass takes a couple of seconds.
 const TIMEOUT_MS = 12_000;
 
 interface CheckResult {
@@ -121,17 +120,19 @@ function describe(error: unknown): string {
 }
 
 function inject(config: Protection, context: string): string {
-  // These are the options the site's own reader renders the widget with.
+  // The widget goes in the chapter's own document, with the options the site
+  // renders it with. Both documents are madaradex.org, so the frame is ours.
   return `return new Promise((resolve) => {
     const started = Date.now();
     let settled = false;
     let asked = false;
+    let loaded = false;
     const saw = () => [
       "vis=" + document.visibilityState,
       "focus=" + document.hasFocus(),
       "size=" + window.innerWidth + "x" + window.innerHeight,
       "dpr=" + (window.devicePixelRatio || 0),
-      "frame=" + (document.querySelector("#mdx-check iframe") ? "yes" : "no"),
+      "chapter=" + (loaded ? "loaded" : "no"),
       "asked=" + asked,
       "ms=" + (Date.now() - started),
     ].join(" ");
@@ -143,52 +144,73 @@ function inject(config: Protection, context: string): string {
     };
     const timer = setTimeout(() => finish({ error: "the security check did not settle on its own" }), ${TIMEOUT_MS});
 
-    // An off-screen view reports itself hidden, and the check never passes a
-    // hidden page on its own. The widget reads the page it is put on.
-    try {
-      if (document.hidden) {
-        Object.defineProperty(document, "hidden", { get: () => false, configurable: true });
-        Object.defineProperty(document, "visibilityState", { get: () => "visible", configurable: true });
-        document.dispatchEvent(new Event("visibilitychange"));
-      }
-    } catch (_) {}
-
-    const script = document.createElement("script");
-    script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
-    script.async = true;
-    script.onerror = () => finish({ error: "the security check could not be loaded" });
-    script.onload = () => {
-      const api = window.turnstile;
-      if (typeof api?.render !== "function") {
-        finish({ error: "the security check could not be started" });
+    const frame = document.getElementById("mdx-frame");
+    frame.addEventListener("load", () => {
+      loaded = true;
+      let doc;
+      try {
+        doc = frame.contentDocument;
+      } catch (error) {
+        finish({ error: "the chapter would not open inside the check" });
         return;
       }
-      try {
-        const id = api.render("#mdx-check", {
-          sitekey: ${JSON.stringify(config.siteKey)},
-          action: ${JSON.stringify(config.action)},
-          cData: ${JSON.stringify(context)},
-          execution: "execute",
-          appearance: "interaction-only",
-          theme: "dark",
-          size: "normal",
-          retry: "never",
-          "refresh-expired": "never",
-          "refresh-timeout": "never",
-          callback: (token) => finish({ token }),
-          "before-interactive-callback": () => { asked = true; },
-          "error-callback": () => {
-            finish({ error: "the security check was refused" });
-            return true;
-          },
-          "expired-callback": () => finish({ error: "the security check expired" }),
-          "timeout-callback": () => finish({ error: "the security check timed out" }),
-        });
-        api.execute(id);
-      } catch (error) {
-        finish({ error: String(error?.message ?? error) });
+      if (!doc?.body) {
+        finish({ error: "the chapter opened with nothing in it" });
+        return;
       }
-    };
-    document.head.appendChild(script);
+      const holder = doc.createElement("div");
+      holder.id = "mdx-check";
+      holder.style.cssText = "position:fixed;left:16px;bottom:16px;z-index:2147483647;min-width:300px;min-height:65px";
+      doc.body.appendChild(holder);
+
+      const run = () => {
+        const api = frame.contentWindow.turnstile;
+        if (typeof api?.render !== "function") {
+          finish({ error: "the security check could not be started" });
+          return;
+        }
+        try {
+          const id = api.render(holder, {
+            sitekey: ${JSON.stringify(config.siteKey)},
+            action: ${JSON.stringify(config.action)},
+            cData: ${JSON.stringify(context)},
+            execution: "execute",
+            appearance: "interaction-only",
+            theme: "dark",
+            size: "normal",
+            retry: "never",
+            "refresh-expired": "never",
+            "refresh-timeout": "never",
+            callback: (token) => finish({ token }),
+            "before-interactive-callback": () => { asked = true; },
+            "error-callback": () => {
+              finish({ error: "the security check was refused" });
+              return true;
+            },
+            "expired-callback": () => finish({ error: "the security check expired" }),
+            "timeout-callback": () => finish({ error: "the security check timed out" }),
+          });
+          api.execute(id);
+        } catch (error) {
+          finish({ error: String(error?.message ?? error) });
+        }
+      };
+
+      // The chapter loads the same script for its own check; wait for whichever
+      // copy arrives first rather than racing it with a second one.
+      if (frame.contentWindow.turnstile) {
+        run();
+        return;
+      }
+      const script = doc.createElement("script");
+      script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+      script.async = true;
+      script.onerror = () => finish({ error: "the security check could not be loaded" });
+      script.onload = run;
+      (doc.head ?? doc.body).appendChild(script);
+    }, { once: true });
+
+    frame.addEventListener("error", () => finish({ error: "the chapter would not load inside the check" }), { once: true });
+    frame.src = location.href;
   });`;
 }
