@@ -15,6 +15,8 @@ export const CIPHER_PREFIX = "/mdx-reader-cipher/v1/";
 const ACCESS_LABEL = "reader-document-challenge-v1";
 const PROOF_LABEL = "reader-cipher-key-v1";
 const IV_SIZE = 12;
+// Pages kept addressable at once; a long chapter is well under this.
+const TARGET_LIMIT = 400;
 // By the first byte of the decrypted image.
 const IMAGE_TYPES = ["", "avif", "gif", "jpeg", "png", "webp"];
 
@@ -135,7 +137,17 @@ export class ChapterAccess {
   ): Promise<{ url: string; headers: Record<string, string> }> {
     const grant = await this.grantFor(chapterUrl);
     const url = cipherUrl(grant.page(index));
+    // Kept after use: the app asks for a page more than once - retries, the
+    // next chapters it reads ahead - and every one of those arrives here.
+    this.targets.delete(url);
     this.targets.set(url, { chapterUrl, index, grant });
+    while (this.targets.size > TARGET_LIMIT) {
+      const oldest = this.targets.keys().next();
+      if (oldest.done) {
+        break;
+      }
+      this.targets.delete(oldest.value);
+    }
     return { url, headers: readerHeaders(chapterUrl) };
   }
 
@@ -145,7 +157,6 @@ export class ChapterAccess {
     if (!target) {
       throw new Error("MadaraDex page arrived without a grant to open it with");
     }
-    this.targets.delete(url);
     const { chapterUrl, index, grant } = target;
 
     // The key has to come from the grant the encrypted page was fetched for.
