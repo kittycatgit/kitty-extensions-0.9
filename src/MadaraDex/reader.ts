@@ -293,6 +293,7 @@ export class ChapterAccess {
       method: "POST",
       headers: {
         ...readerHeaders(chapterUrl),
+        origin: DOMAIN,
         "x-mdx-reader-grant": grant.token,
         "x-mdx-reader-proof": proof,
         "x-mdx-cipher-asset": page.asset,
