@@ -83,6 +83,11 @@ export function bypassCookies(): Record<string, string> {
   return { mdxr_age_v1: "1", ...loadBypass()?.cookies };
 }
 
+/** Whether the extension holds a clearance for the site at all. */
+export function hasClearance(): boolean {
+  return Boolean(bypassCookies()["cf_clearance"]);
+}
+
 /** Keeps what a web view handed back without claiming a check was finished. */
 export function mergeCookies(cookies: Cookie[]): void {
   if (!cookies?.length) {

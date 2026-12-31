@@ -4,7 +4,7 @@
 import type { Cookie, Response } from "@paperback/types";
 import type { CheerioAPI } from "cheerio";
 
-import { checkRequired, noteRefusal } from "./bypass";
+import { checkRequired, hasClearance, noteRefusal } from "./bypass";
 import { ReaderKeys, aesGcmDecrypt, fromBase64, sha256Base64url } from "./crypto";
 import { DOMAIN, pageHandle } from "./models";
 import { parseChapterClaim, parseProtection } from "./parsers";
@@ -162,7 +162,7 @@ export class ChapterAccess {
     // The key has to come from the grant the encrypted page was fetched for.
     const key = await this.imageKey(grant, chapterUrl, index);
     if (key) {
-      return decryptImage(encrypted(response, data), key);
+      return decryptImage(encrypted(response, data), key, response);
     }
 
     // A refused proof means the grant is spent: take a new one and fetch again.
@@ -177,7 +177,7 @@ export class ChapterAccess {
     if (!renewedKey) {
       throw new Error("MadaraDex refused the key for this page twice");
     }
-    return decryptImage(encrypted(cipherResponse, cipherData), renewedKey);
+    return decryptImage(encrypted(cipherResponse, cipherData), renewedKey, response);
   }
 
   private async grantFor(chapterUrl: string): Promise<Grant> {
@@ -278,9 +278,13 @@ export class ChapterAccess {
       return await turnstileToken(chapterUrl, config, context, this.cookiesFor(chapterUrl));
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      // No banner here: the site ties every token to the key that asked for it,
-      // so a check finished on the site's own page cannot open this chapter.
       noteRefusal(reason);
+      // The check passes by itself only for a device the site has cleared. The
+      // banner cannot mint this chapter's token - that is bound to our own key
+      // - but it is how the device earns the clearance that lets it.
+      if (!hasClearance()) {
+        throw await checkRequired(DOMAIN, `${reason} - no clearance yet`);
+      }
       throw new Error(`MadaraDex could not verify this chapter: ${reason}`);
     }
   }
@@ -419,10 +423,21 @@ function encrypted(response: Response, data: ArrayBuffer): Uint8Array {
   return bytes;
 }
 
-function decryptImage(bytes: Uint8Array, key: Uint8Array): ArrayBuffer {
+function decryptImage(bytes: Uint8Array, key: Uint8Array, response: Response): ArrayBuffer {
   const plain = aesGcmDecrypt(key, bytes.subarray(0, IV_SIZE), bytes.subarray(IV_SIZE));
-  if (!IMAGE_TYPES[plain[0] ?? 0]) {
+  const type = IMAGE_TYPES[plain[0] ?? 0];
+  if (!type) {
     throw new Error("MadaraDex sent a page in a format the extension does not know");
+  }
+  // It arrived as a stream of bytes; the app only draws it if it is told that
+  // what came out of them is a picture.
+  if (response.headers) {
+    for (const name of Object.keys(response.headers)) {
+      if (name.toLowerCase() === "content-type") {
+        delete response.headers[name];
+      }
+    }
+    response.headers["Content-Type"] = `image/${type}`;
   }
   return plain.slice(1).buffer as ArrayBuffer;
 }
