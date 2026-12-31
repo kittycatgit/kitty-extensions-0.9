@@ -10,6 +10,44 @@ const REFUSAL_KEY = "madaradex.refusal";
 const AGENT_KEY = "madaradex.agent";
 const SENT_KEY = "madaradex.sent";
 const FRESH_MS = 5 * 60 * 1000;
+const PROBE_KEY = "madaradex.probe";
+
+interface Probe {
+  intercepted: string[];
+  finished?: string;
+}
+
+/** The marker on the settings web view's URL, to spot it in the interceptor. */
+export const PROBE_URL = `${DOMAIN}/?mdxprobe=1`;
+
+/** Whether a visible web view's own loads reach the extension at all. */
+export function noteProbeRequest(url: string): void {
+  const probe = (Application.getState(PROBE_KEY) as Probe | undefined) ?? { intercepted: [] };
+  if (probe.intercepted.length < 8) {
+    Application.setState(
+      { ...probe, intercepted: [...probe.intercepted, url.slice(0, 100)] },
+      PROBE_KEY,
+    );
+  }
+}
+
+export function noteProbeFinished(text: string): void {
+  const probe = (Application.getState(PROBE_KEY) as Probe | undefined) ?? { intercepted: [] };
+  Application.setState({ ...probe, finished: text }, PROBE_KEY);
+}
+
+export function clearProbe(): void {
+  Application.setState({ intercepted: [] }, PROBE_KEY);
+}
+
+export function describeProbe(): string {
+  const probe = Application.getState(PROBE_KEY) as Probe | undefined;
+  const seen = probe?.intercepted ?? [];
+  return [
+    `Reached the extension: ${seen.length ? seen.join(" | ") : "nothing yet"}`,
+    `Web view closed with: ${probe?.finished ?? "not opened yet"}`,
+  ].join("\n");
+}
 
 interface Bypass {
   completedAt: number;

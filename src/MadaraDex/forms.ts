@@ -3,6 +3,7 @@
 
 import {
   AdvancedSearchForm,
+  ButtonRow,
   closureSelector,
   Form,
   InputRow,
@@ -11,11 +12,20 @@ import {
   SelectRow,
   ToggleRow,
   TriStateSelectRow,
+  WebViewRow,
+  type Cookie,
   type FormSectionElement,
   type Tag,
 } from "@paperback/types";
 
-import { describeLastCheck } from "./bypass";
+import {
+  clearProbe,
+  describeLastCheck,
+  describeProbe,
+  mergeCookies,
+  noteProbeFinished,
+  PROBE_URL,
+} from "./bypass";
 import {
   MATCH_OPTIONS,
   NSFW_OPTIONS,
@@ -146,6 +156,39 @@ export class MadaraDexSettingsForm extends Form {
       Section({ id: "check" }, [
         LabelRow("lastCheck", { title: "Last bot check", subtitle: describeLastCheck() }),
       ]),
+      Section(
+        {
+          id: "probe",
+          header: "Web view test",
+          footer:
+            "Opens madaradex.org in a web view you can see. It answers one question: " +
+            "whether the extension gets to touch what a visible web view loads. If it " +
+            "does, the chapter check can be put on a screen you can tap.",
+        },
+        [
+          WebViewRow("probe", {
+            title: "Open the test page",
+            request: { url: PROBE_URL, method: "GET" },
+            onComplete: closureSelector(this, "probeDone", async (cookies: Cookie[]) => {
+              mergeCookies(cookies ?? []);
+              noteProbeFinished(`${cookies?.length ?? 0} cookies`);
+              this.reloadForm();
+            }),
+            onCancel: closureSelector(this, "probeCancel", async () => {
+              noteProbeFinished("cancelled");
+              this.reloadForm();
+            }),
+          }),
+          LabelRow("probeResult", { title: "Result", subtitle: describeProbe() }),
+          ButtonRow("probeClear", {
+            title: "Clear the test",
+            onSelect: closureSelector(this, "probeClearTap", async () => {
+              clearProbe();
+              this.reloadForm();
+            }),
+          }),
+        ],
+      ),
     ];
   }
 }
