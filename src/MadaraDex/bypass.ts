@@ -104,6 +104,24 @@ export function mergeCookies(cookies: Cookie[]): void {
   );
 }
 
+/**
+ * Every cookie the extension holds for the site, as the web view takes them:
+ * the store only keeps what carried an expiry, and the clearance and reader
+ * session are exactly the ones that do not.
+ */
+export function webViewCookies(stored: Cookie[]): Cookie[] {
+  const host = DOMAIN.replace(/^https?:\/\//, "");
+  const expires = new Date(Date.now() + 60 * 60 * 1000);
+  const byName = new Map<string, Cookie>();
+  for (const [name, value] of Object.entries(bypassCookies())) {
+    byName.set(name, { name, value, domain: host, path: "/", expires });
+  }
+  for (const cookie of stored ?? []) {
+    byName.set(cookie.name, cookie);
+  }
+  return [...byName.values()];
+}
+
 /** Keeps why the last chapter was refused, for the settings page. */
 export function noteRefusal(reason: string): void {
   Application.setState({ at: Date.now(), reason }, REFUSAL_KEY);

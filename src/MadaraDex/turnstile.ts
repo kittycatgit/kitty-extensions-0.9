@@ -3,7 +3,7 @@
 
 import type { Cookie } from "@paperback/types";
 
-import { mergeCookies, userAgent } from "./bypass";
+import { mergeCookies, userAgent, webViewCookies } from "./bypass";
 import type { Protection } from "./reader";
 
 // The app's view has no size at all, so the frame holding the chapter is given
@@ -74,12 +74,14 @@ export async function turnstileToken(
         // nothing is one of the things the check marks down.
         loadCSS: true,
         loadImages: true,
-        userAgent: await browserAgent(),
+        // Not a word of this is changed: the clearance cookie is only good
+        // for the agent that earned it, and a tidied one voids it.
+        userAgent: await userAgent(),
       },
       inject: inject(config, context),
       // The app's own cookie store, so the check meets a visitor that has been
       // here before: the clearance and the reader session travel with it.
-      storage: { cookies },
+      storage: { cookies: webViewCookies(cookies) },
     });
   } catch (error) {
     // Say whether the web view itself is unusable here or only this check is.
@@ -100,20 +102,6 @@ export async function turnstileToken(
   }
   askedAt = 0;
   return token;
-}
-
-/**
- * The web view names no browser, which marks it as an automated client. The
- * tail is the one Safari sends from the same engine, so the rest of what the
- * check reads about the device still agrees with it.
- */
-async function browserAgent(): Promise<string> {
-  const agent = await userAgent();
-  if (/Safari\//.test(agent)) {
-    return agent;
-  }
-  const mobile = /iPhone|iPad|iPod/.test(agent);
-  return `${agent} Version/18.5 ${mobile ? "Mobile/15E148 " : ""}Safari/604.1`;
 }
 
 /** Whether the web view runs at all on this page, for the failure message. */
@@ -159,7 +147,10 @@ function inject(config: Protection, context: string): string {
     const frameSize = () => {
       try {
         const w = document.getElementById("mdx-frame").contentWindow;
-        return w.innerWidth + "x" + w.innerHeight + (w.document.hasFocus() ? "+focus" : "");
+        return (
+          w.innerWidth + "x" + w.innerHeight + (w.document.hasFocus() ? "+focus" : "") +
+          " title=" + JSON.stringify(String(w.document.title).slice(0, 36))
+        );
       } catch (error) {
         return "unreadable";
       }
