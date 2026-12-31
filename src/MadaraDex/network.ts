@@ -3,7 +3,7 @@
 
 import { PaperbackInterceptor, type Request, type Response } from "@paperback/types";
 
-import { bypassCookies, checkRequired, noteProbeRequest, noteSent, userAgent } from "./bypass";
+import { bypassCookies, checkRequired, noteSent, userAgent } from "./bypass";
 import { DOMAIN, parsePageHandle } from "./models";
 import { CIPHER_PREFIX, type ChapterAccess } from "./reader";
 
@@ -25,10 +25,6 @@ export class MadaraDexInterceptor extends PaperbackInterceptor {
     };
     if (request.url.startsWith(`${DOMAIN}/`)) {
       request.cookies = { ...bypassCookies(), ...request.cookies };
-    }
-    // Does a visible web view's own traffic come through here at all?
-    if (request.url.includes("mdxprobe")) {
-      noteProbeRequest(request.url);
     }
     if (request.url.includes("/mdx-reader-access/")) {
       noteSent(Object.keys(request.cookies ?? {}), request.headers["user-agent"] ?? "");
