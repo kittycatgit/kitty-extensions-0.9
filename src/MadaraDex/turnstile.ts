@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Copyright © 2026 kittycatgit */
 
+import type { Cookie } from "@paperback/types";
+
 import { mergeCookies, userAgent } from "./bypass";
 import type { Protection } from "./reader";
 
@@ -24,7 +26,9 @@ const HOST_HTML =
   FRAME_HEIGHT +
   '"></iframe></body></html>';
 
-const TIMEOUT_MS = 8_000;
+// Inkdex's own web view helpers run injected scripts for 25-30 s, so the app's
+// limit is well above this; 45 s was over it.
+const TIMEOUT_MS = 22_000;
 
 interface CheckResult {
   token?: string;
@@ -54,6 +58,7 @@ export async function turnstileToken(
   chapterUrl: string,
   config: Protection,
   context: string,
+  cookies: Cookie[],
 ): Promise<string> {
   if (askedAt && Date.now() - askedAt < QUIET_MS) {
     throw new Error(BY_HAND);
@@ -72,9 +77,9 @@ export async function turnstileToken(
         userAgent: await browserAgent(),
       },
       inject: inject(config, context),
-      // Nothing is handed in: the view carries the site's own cookies, and one
-      // rebuilt from a name, value and domain alone makes it refuse the call.
-      storage: { cookies: [] },
+      // The app's own cookie store, so the check meets a visitor that has been
+      // here before: the clearance and the reader session travel with it.
+      storage: { cookies },
     });
   } catch (error) {
     // Say whether the web view itself is unusable here or only this check is.

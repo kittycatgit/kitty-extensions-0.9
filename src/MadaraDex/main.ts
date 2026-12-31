@@ -52,7 +52,10 @@ import type pbconfig from "./pbconfig";
 import { ChapterAccess } from "./reader";
 
 class MadaraDexExtension implements ExtensionImpl<typeof pbconfig> {
-  private readonly access = new ChapterAccess((url) => this.fetchPage(url));
+  private readonly access = new ChapterAccess(
+    (url) => this.fetchPage(url),
+    (url) => this.cookieStorage.cookiesForUrl(url),
+  );
   private readonly cookieStorage = new CookieStorageInterceptor({ storage: "stateManager" });
   private readonly rateLimiter = new BasicRateLimiter("ratelimiter", {
     numberOfRequests: 10,

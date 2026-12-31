@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Copyright © 2026 kittycatgit */
 
-import type { Response } from "@paperback/types";
+import type { Cookie, Response } from "@paperback/types";
 import type { CheerioAPI } from "cheerio";
 
 import { checkRequired, noteRefusal } from "./bypass";
@@ -109,12 +109,17 @@ class Grant {
 export class ChapterAccess {
   private readonly keys = new ReaderKeys();
   private readonly loadPage: (url: string) => Promise<CheerioAPI>;
+  private readonly cookiesFor: (url: string) => Cookie[];
   private readonly grants = new Map<string, Grant>();
   private readonly renewals = new Map<string, Promise<Grant>>();
   private readonly targets = new Map<string, { chapterUrl: string; index: number; grant: Grant }>();
 
-  constructor(loadPage: (url: string) => Promise<CheerioAPI>) {
+  constructor(
+    loadPage: (url: string) => Promise<CheerioAPI>,
+    cookiesFor: (url: string) => Cookie[],
+  ) {
     this.loadPage = loadPage;
+    this.cookiesFor = cookiesFor;
   }
 
   /** Opens a chapter, running the site's check when it asks for one. */
@@ -259,7 +264,7 @@ export class ChapterAccess {
   private async check(chapterUrl: string, config: Protection, signature: string): Promise<string> {
     const context = sha256Base64url(signature);
     try {
-      return await turnstileToken(chapterUrl, config, context);
+      return await turnstileToken(chapterUrl, config, context, this.cookiesFor(chapterUrl));
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       // No banner here: the site ties every token to the key that asked for it,
