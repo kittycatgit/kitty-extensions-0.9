@@ -105,9 +105,28 @@ export function mergeCookies(cookies: Cookie[]): void {
   );
 }
 
+/**
+ * What the check's web view can be started with. A __Host- or __Secure- cookie
+ * carries flags this shape cannot express and the view refuses the whole call
+ * over one, so only the plain ones go in - the clearance among them, which is
+ * what tells the check this device has been here before.
+ */
+export function checkCookies(): Cookie[] {
+  const host = DOMAIN.replace(/^https?:\/\//, "");
+  const expires = new Date(Date.now() + 60 * 60 * 1000);
+  return Object.entries(bypassCookies())
+    .filter(([name]) => !name.startsWith("__Host-") && !name.startsWith("__Secure-"))
+    .map(([name, value]) => ({ name, value, domain: host, path: "/", expires }));
+}
+
+/** Keeps why the last chapter was refused, for the settings page. */
+export function noteRefusal(reason: string): void {
+  Application.setState({ at: Date.now(), reason }, REFUSAL_KEY);
+}
+
 /** The banner, or a plain error when the reader finished a check moments ago. */
 export async function checkRequired(url: string, reason: string): Promise<Error> {
-  Application.setState({ at: Date.now(), reason }, REFUSAL_KEY);
+  noteRefusal(reason);
 
   const bypass = loadBypass();
   if (bypass && !bypass.reported && Date.now() - bypass.completedAt < FRESH_MS) {

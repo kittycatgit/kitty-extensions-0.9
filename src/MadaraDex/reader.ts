@@ -4,7 +4,7 @@
 import type { Response } from "@paperback/types";
 import type { CheerioAPI } from "cheerio";
 
-import { checkRequired } from "./bypass";
+import { checkRequired, noteRefusal } from "./bypass";
 import { ReaderKeys, aesGcmDecrypt, fromBase64, sha256Base64url } from "./crypto";
 import { DOMAIN, pageHandle } from "./models";
 import { parseChapterClaim, parseProtection } from "./parsers";
@@ -262,7 +262,10 @@ export class ChapterAccess {
       return await turnstileToken(chapterUrl, config, context);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      throw await checkRequired(chapterUrl, reason);
+      // No banner here: the site ties every token to the key that asked for it,
+      // so a check finished on the site's own page cannot open this chapter.
+      noteRefusal(reason);
+      throw new Error(`MadaraDex could not verify this chapter: ${reason}`);
     }
   }
 
