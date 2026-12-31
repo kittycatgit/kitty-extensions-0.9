@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Copyright © 2026 kittycatgit */
 
-import { checkCookies, mergeCookies, userAgent } from "./bypass";
+import { mergeCookies, userAgent } from "./bypass";
 import type { Protection } from "./reader";
 
 // The check scores the page it sits on, so the page is a real one: a language,
@@ -47,7 +47,9 @@ export async function turnstileToken(
         userAgent: await browserAgent(),
       },
       inject: inject(config, context),
-      storage: { cookies: checkCookies() },
+      // Nothing is handed in: the view carries the site's own cookies, and one
+      // rebuilt from a name, value and domain alone makes it refuse the call.
+      storage: { cookies: [] },
     });
   } catch (error) {
     // Say whether the web view itself is unusable here or only this check is.
