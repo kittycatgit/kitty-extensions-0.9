@@ -62,7 +62,7 @@ class MadaraDexExtension implements ExtensionImpl<typeof pbconfig> {
     bufferInterval: 1,
     ignoreImages: true,
   });
-  private readonly interceptor = new MadaraDexInterceptor("main", this.access);
+  private readonly interceptor = new MadaraDexInterceptor("main", this.access, this.cookieStorage);
   private front?: { at: number; page: Promise<cheerio.CheerioAPI> };
 
   async initialise(): Promise<void> {

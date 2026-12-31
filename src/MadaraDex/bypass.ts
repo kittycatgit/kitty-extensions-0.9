@@ -22,6 +22,57 @@ interface Refusal {
   reason: string;
 }
 
+// The site mints one of these per chapter and never drops them; both carry the
+// time they were issued in front of the value.
+const VOLATILE: { prefix: string; keep: number }[] = [
+  { prefix: "__Host-mdx_challenge_", keep: 3 },
+  { prefix: "__Host-mdx_document_", keep: 4 },
+];
+const COOKIE_BUDGET = 6000;
+
+function cookieSize(cookies: Record<string, string>): number {
+  return Object.entries(cookies).reduce(
+    (size, [name, value]) => size + name.length + value.length + 2,
+    0,
+  );
+}
+
+/**
+ * Keeps the cookie header short. Past 8 KB the site's edge answers every
+ * request with "400 Request Header Or Cookie Too Large", and a reader who
+ * opens enough chapters gets there.
+ */
+export function pruneCookies(cookies: Record<string, string>): Record<string, string> {
+  const issued = (name: string) => Number((cookies[name] ?? "").split(".")[0]) || 0;
+  const isVolatile = (name: string) => VOLATILE.some((group) => name.startsWith(group.prefix));
+  const kept: Record<string, string> = {};
+  for (const [name, value] of Object.entries(cookies)) {
+    if (!isVolatile(name)) {
+      kept[name] = value;
+    }
+  }
+
+  const order: string[] = [];
+  for (const group of VOLATILE) {
+    const names = Object.keys(cookies).filter((name) => name.startsWith(group.prefix));
+    names.sort((a, b) => issued(b) - issued(a));
+    order.push(...names.slice(0, group.keep));
+  }
+  order.sort((a, b) => issued(b) - issued(a));
+
+  let size = cookieSize(kept);
+  for (const name of order) {
+    const value = cookies[name] ?? "";
+    if (size + name.length + value.length + 2 > COOKIE_BUDGET) {
+      break;
+    }
+    kept[name] = value;
+    size += name.length + value.length + 2;
+  }
+
+  return kept;
+}
+
 function loadBypass(): Bypass | undefined {
   return Application.getState(BYPASS_KEY) as Bypass | undefined;
 }
@@ -68,7 +119,7 @@ export function saveBypass(cookies: Cookie[], storageKeys: string[]): void {
     kept[cookie.name] = cookie.value ?? "";
   }
   Application.setState(
-    { completedAt: Date.now(), reported: false, cookies: kept, storageKeys },
+    { completedAt: Date.now(), reported: false, cookies: pruneCookies(kept), storageKeys },
     BYPASS_KEY,
   );
 }
@@ -102,7 +153,7 @@ export function mergeCookies(cookies: Cookie[]): void {
     {
       completedAt: previous?.completedAt ?? 0,
       reported: previous?.reported ?? true,
-      cookies: kept,
+      cookies: pruneCookies(kept),
       storageKeys: previous?.storageKeys ?? [],
     },
     BYPASS_KEY,
