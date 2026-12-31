@@ -5,7 +5,7 @@ import { PaperbackInterceptor, type Request, type Response } from "@paperback/ty
 
 import { bypassCookies, checkRequired, noteSent, userAgent } from "./bypass";
 import { DOMAIN, parsePageHandle } from "./models";
-import { CIPHER_PREFIX, type ChapterAccess } from "./reader";
+import type { ChapterAccess } from "./reader";
 
 const CHAPTER_URL = /\/title\/[^/?#]+\/[^/?#]+/;
 
@@ -30,15 +30,6 @@ export class MadaraDexInterceptor extends PaperbackInterceptor {
       noteSent(Object.keys(request.cookies ?? {}), request.headers["user-agent"] ?? "");
     }
 
-    // A page the reader asked for: send it to the encrypted image instead.
-    const handle = parsePageHandle(request.url);
-    if (handle) {
-      const target = await this.access.cipherTarget(handle.chapterUrl, handle.index);
-      request.url = target.url;
-      request.method = "GET";
-      request.headers = { ...request.headers, ...target.headers };
-    }
-
     return request;
   }
 
@@ -55,8 +46,11 @@ export class MadaraDexInterceptor extends PaperbackInterceptor {
       throw await checkRequired(chapter ?? DOMAIN, `Cloudflare challenge on ${path}`);
     }
 
-    if (request.url.startsWith(DOMAIN + CIPHER_PREFIX)) {
-      return await this.access.decrypt(request.url, response, data);
+    // The app asked for one of the site's pictures; it gets the chapter page
+    // the handle stands for, which is why it is willing to draw it.
+    const handle = parsePageHandle(request.url);
+    if (handle) {
+      return await this.access.page(handle.chapterUrl, handle.index);
     }
 
     return data;

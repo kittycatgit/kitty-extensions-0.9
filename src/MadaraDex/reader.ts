@@ -15,8 +15,6 @@ export const CIPHER_PREFIX = "/mdx-reader-cipher/v1/";
 const ACCESS_LABEL = "reader-document-challenge-v1";
 const PROOF_LABEL = "reader-cipher-key-v1";
 const IV_SIZE = 12;
-// Pages kept addressable at once; a long chapter is well under this.
-const TARGET_LIMIT = 400;
 // By the first byte of the decrypted image.
 const IMAGE_TYPES = ["", "avif", "gif", "jpeg", "png", "webp"];
 
@@ -114,7 +112,6 @@ export class ChapterAccess {
   private readonly cookiesFor: (url: string) => Cookie[];
   private readonly grants = new Map<string, Grant>();
   private readonly renewals = new Map<string, Promise<Grant>>();
-  private readonly targets = new Map<string, { chapterUrl: string; index: number; grant: Grant }>();
 
   constructor(
     loadPage: (url: string) => Promise<CheerioAPI>,
@@ -130,54 +127,34 @@ export class ChapterAccess {
     return grant.pages.map((_, index) => pageHandle(chapterUrl, index));
   }
 
-  /** Where the app fetches a page from: the encrypted image for the live grant. */
-  async cipherTarget(
-    chapterUrl: string,
-    index: number,
-  ): Promise<{ url: string; headers: Record<string, string> }> {
+  /** The page itself: the encrypted image fetched and opened with its own key. */
+  async page(chapterUrl: string, index: number): Promise<ArrayBuffer> {
     const grant = await this.grantFor(chapterUrl);
-    const url = cipherUrl(grant.page(index));
-    // Kept after use: the app asks for a page more than once - retries, the
-    // next chapters it reads ahead - and every one of those arrives here.
-    this.targets.delete(url);
-    this.targets.set(url, { chapterUrl, index, grant });
-    while (this.targets.size > TARGET_LIMIT) {
-      const oldest = this.targets.keys().next();
-      if (oldest.done) {
-        break;
-      }
-      this.targets.delete(oldest.value);
+    const first = await this.fetchPage(grant, chapterUrl, index);
+    if (first) {
+      return first;
     }
-    return { url, headers: readerHeaders(chapterUrl) };
-  }
-
-  /** Turns an encrypted page into the image itself. */
-  async decrypt(url: string, response: Response, data: ArrayBuffer): Promise<ArrayBuffer> {
-    const target = this.targets.get(url);
-    if (!target) {
-      throw new Error("MadaraDex page arrived without a grant to open it with");
-    }
-    const { chapterUrl, index, grant } = target;
-
-    // The key has to come from the grant the encrypted page was fetched for.
-    const key = await this.imageKey(grant, chapterUrl, index);
-    if (key) {
-      return decryptImage(encrypted(response, data), key, response);
-    }
-
     // A refused proof means the grant is spent: take a new one and fetch again.
     const renewed = await this.renew(chapterUrl, grant);
-    const page = renewed.page(index);
-    const [cipherResponse, cipherData] = await Application.scheduleRequest({
-      url: cipherUrl(page),
+    const second = await this.fetchPage(renewed, chapterUrl, index);
+    if (!second) {
+      throw new Error("MadaraDex refused the key for this page twice");
+    }
+    return second;
+  }
+
+  private async fetchPage(
+    grant: Grant,
+    chapterUrl: string,
+    index: number,
+  ): Promise<ArrayBuffer | undefined> {
+    const [response, data] = await Application.scheduleRequest({
+      url: cipherUrl(grant.page(index)),
       method: "GET",
       headers: readerHeaders(chapterUrl),
     });
-    const renewedKey = await this.imageKey(renewed, chapterUrl, index);
-    if (!renewedKey) {
-      throw new Error("MadaraDex refused the key for this page twice");
-    }
-    return decryptImage(encrypted(cipherResponse, cipherData), renewedKey, response);
+    const key = await this.imageKey(grant, chapterUrl, index);
+    return key ? decryptImage(encrypted(response, data), key) : undefined;
   }
 
   private async grantFor(chapterUrl: string): Promise<Grant> {
@@ -423,21 +400,10 @@ function encrypted(response: Response, data: ArrayBuffer): Uint8Array {
   return bytes;
 }
 
-function decryptImage(bytes: Uint8Array, key: Uint8Array, response: Response): ArrayBuffer {
+function decryptImage(bytes: Uint8Array, key: Uint8Array): ArrayBuffer {
   const plain = aesGcmDecrypt(key, bytes.subarray(0, IV_SIZE), bytes.subarray(IV_SIZE));
-  const type = IMAGE_TYPES[plain[0] ?? 0];
-  if (!type) {
+  if (!IMAGE_TYPES[plain[0] ?? 0]) {
     throw new Error("MadaraDex sent a page in a format the extension does not know");
-  }
-  // It arrived as a stream of bytes; the app only draws it if it is told that
-  // what came out of them is a picture.
-  if (response.headers) {
-    for (const name of Object.keys(response.headers)) {
-      if (name.toLowerCase() === "content-type") {
-        delete response.headers[name];
-      }
-    }
-    response.headers["Content-Type"] = `image/${type}`;
   }
   return plain.slice(1).buffer as ArrayBuffer;
 }

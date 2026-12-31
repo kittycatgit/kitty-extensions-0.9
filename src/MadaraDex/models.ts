@@ -112,13 +112,24 @@ export const MATCH_OPTIONS = [
 
 // A page the app asks for by chapter and number; the interceptor turns it into
 // the encrypted image the live grant points at.
-const PAGE_HANDLE = /^(https:\/\/madaradex\.org\/title\/[^?#]+\/)\?mdxr_page=(\d+)$/;
+
+// A page is handed to the app as one of the site's own pictures, because the
+// app draws what the site calls a picture and the encrypted page is served as
+// a byte stream. The bytes are swapped for the real page on the way back.
+const PAGE_ASSET = `${DOMAIN}/wp-content/uploads/cropped-logo.png`;
+const PAGE_HANDLE = /\?mdxr_page=(\d+)&mdxr_path=([^&#]+)$/;
 
 export function pageHandle(chapterUrl: string, index: number): string {
-  return `${chapterUrl}?mdxr_page=${index}`;
+  const path = chapterUrl.startsWith(DOMAIN) ? chapterUrl.slice(DOMAIN.length) : chapterUrl;
+  return `${PAGE_ASSET}?mdxr_page=${index}&mdxr_path=${encodeURIComponent(path)}`;
 }
 
 export function parsePageHandle(url: string): { chapterUrl: string; index: number } | undefined {
+  if (!url.startsWith(PAGE_ASSET)) {
+    return undefined;
+  }
   const match = PAGE_HANDLE.exec(url);
-  return match ? { chapterUrl: match[1]!, index: Number(match[2]) } : undefined;
+  return match
+    ? { chapterUrl: DOMAIN + decodeURIComponent(match[2]!), index: Number(match[1]) }
+    : undefined;
 }
