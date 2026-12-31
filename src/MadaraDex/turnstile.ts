@@ -16,18 +16,22 @@ const HOST_HTML =
   "<body><main><h1>Verify chapter access</h1><p>Checking this device.</p>" +
   '<div id="mdx-check"></div></main></body></html>';
 
-const TIMEOUT_MS = 45_000;
+// The app kills an injected script of its own accord, so the check gives up
+// well before that: a silent pass takes a couple of seconds.
+const TIMEOUT_MS = 12_000;
 
 interface CheckResult {
   token?: string;
   error?: string;
-  asked?: boolean;
+  /** What the check saw of the web view, for when it refuses. */
+  saw?: string;
 }
 
 /**
- * The site's own check, run in the app's web view. The widget is given the
- * options the site itself uses, and a tap is waited for rather than refused:
- * the view is on screen in some builds of the app.
+ * The site's own check, run in the app's web view. A tap cannot be waited for
+ * - the app ends the injected script long before anyone could give one - so
+ * the widget has to settle by itself, and what it saw is reported when it
+ * does not.
  */
 export async function turnstileToken(
   chapterUrl: string,
@@ -60,13 +64,9 @@ export async function turnstileToken(
   const { result, storage } = answer;
   mergeCookies(storage?.cookies ?? []);
 
-  const { token, error, asked } = (result ?? {}) as CheckResult;
+  const { token, error, saw } = (result ?? {}) as CheckResult;
   if (!token) {
-    throw new Error(
-      asked
-        ? "the security check wanted a tap and the app's web view never showed one"
-        : error || "the security check gave no answer",
-    );
+    throw new Error(`${error || "the security check gave no answer"} [${saw ?? "saw nothing"}]`);
   }
   return token;
 }
@@ -123,15 +123,36 @@ function describe(error: unknown): string {
 function inject(config: Protection, context: string): string {
   // These are the options the site's own reader renders the widget with.
   return `return new Promise((resolve) => {
+    const started = Date.now();
     let settled = false;
     let asked = false;
+    const saw = () => [
+      "vis=" + document.visibilityState,
+      "focus=" + document.hasFocus(),
+      "size=" + window.innerWidth + "x" + window.innerHeight,
+      "dpr=" + (window.devicePixelRatio || 0),
+      "frame=" + (document.querySelector("#mdx-check iframe") ? "yes" : "no"),
+      "asked=" + asked,
+      "ms=" + (Date.now() - started),
+    ].join(" ");
     const finish = (value) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ asked, ...value });
+      resolve({ saw: saw(), ...value });
     };
-    const timer = setTimeout(() => finish({ error: "the security check did not finish in time" }), ${TIMEOUT_MS});
+    const timer = setTimeout(() => finish({ error: "the security check did not settle on its own" }), ${TIMEOUT_MS});
+
+    // An off-screen view reports itself hidden, and the check never passes a
+    // hidden page on its own. The widget reads the page it is put on.
+    try {
+      if (document.hidden) {
+        Object.defineProperty(document, "hidden", { get: () => false, configurable: true });
+        Object.defineProperty(document, "visibilityState", { get: () => "visible", configurable: true });
+        document.dispatchEvent(new Event("visibilitychange"));
+      }
+    } catch (_) {}
+
     const script = document.createElement("script");
     script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
     script.async = true;
@@ -150,12 +171,11 @@ function inject(config: Protection, context: string): string {
           execution: "execute",
           appearance: "interaction-only",
           theme: "dark",
-          size: window.innerWidth < 400 ? "compact" : "normal",
+          size: "normal",
           retry: "never",
           "refresh-expired": "never",
           "refresh-timeout": "never",
           callback: (token) => finish({ token }),
-          // A tap is waited for, not refused: the view may be on screen.
           "before-interactive-callback": () => { asked = true; },
           "error-callback": () => {
             finish({ error: "the security check was refused" });
