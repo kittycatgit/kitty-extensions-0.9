@@ -116,12 +116,28 @@ export const MATCH_OPTIONS = [
 // A page is handed to the app as one of the site's own pictures, because the
 // app draws what the site calls a picture and the encrypted page is served as
 // a byte stream. The bytes are swapped for the real page on the way back.
+//
+// The handle carries a plain hex name for the chapter, never its path: the app
+// re-encodes a percent-escaped query, and a path that comes back through that
+// twice is no longer a path.
 const PAGE_ASSET = `${DOMAIN}/wp-content/uploads/cropped-logo.png`;
-const PAGE_HANDLE = /\?mdxr_page=(\d+)&mdxr_path=([^&#]+)$/;
+const PAGE_HANDLE = /\?mdxr=([a-f0-9]{32})&p=(\d+)$/;
+const CHAPTER_KEY = "madaradex.pages";
+const CHAPTERS_KEPT = 40;
 
 export function pageHandle(chapterUrl: string, index: number): string {
-  const path = chapterUrl.startsWith(DOMAIN) ? chapterUrl.slice(DOMAIN.length) : chapterUrl;
-  return `${PAGE_ASSET}?mdxr_page=${index}&mdxr_path=${encodeURIComponent(path)}`;
+  const id = Application.crypto_md5Hash(chapterUrl);
+  const kept = (Application.getState(CHAPTER_KEY) as Record<string, string> | undefined) ?? {};
+  if (kept[id] !== chapterUrl) {
+    const names = Object.keys(kept).slice(-CHAPTERS_KEPT);
+    const next: Record<string, string> = {};
+    for (const name of names) {
+      next[name] = kept[name]!;
+    }
+    next[id] = chapterUrl;
+    Application.setState(next, CHAPTER_KEY);
+  }
+  return `${PAGE_ASSET}?mdxr=${id}&p=${index}`;
 }
 
 export function parsePageHandle(url: string): { chapterUrl: string; index: number } | undefined {
@@ -129,7 +145,10 @@ export function parsePageHandle(url: string): { chapterUrl: string; index: numbe
     return undefined;
   }
   const match = PAGE_HANDLE.exec(url);
-  return match
-    ? { chapterUrl: DOMAIN + decodeURIComponent(match[2]!), index: Number(match[1]) }
-    : undefined;
+  if (!match) {
+    return undefined;
+  }
+  const kept = (Application.getState(CHAPTER_KEY) as Record<string, string> | undefined) ?? {};
+  const chapterUrl = kept[match[1]!];
+  return chapterUrl ? { chapterUrl, index: Number(match[2]) } : undefined;
 }
