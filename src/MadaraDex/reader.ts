@@ -381,6 +381,7 @@ function cipherUrl(page: GrantPage): string {
 function readerHeaders(chapterUrl: string): Record<string, string> {
   return {
     accept: "*/*",
+    "accept-language": "en-US,en;q=0.9",
     referer: chapterUrl,
     "sec-fetch-dest": "empty",
     "sec-fetch-mode": "same-origin",

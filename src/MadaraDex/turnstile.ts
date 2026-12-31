@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Copyright © 2026 kittycatgit */
 
-import { mergeCookies } from "./bypass";
+import { mergeCookies, userAgent } from "./bypass";
 import type { Protection } from "./reader";
 
 const HOST_HTML =
@@ -29,7 +29,13 @@ export async function turnstileToken(
   let answer;
   try {
     answer = await Application.executeInWebView({
-      source: { html: HOST_HTML, baseUrl: chapterUrl, loadCSS: false, loadImages: false },
+      source: {
+        html: HOST_HTML,
+        baseUrl: chapterUrl,
+        loadCSS: false,
+        loadImages: false,
+        userAgent: await browserAgent(),
+      },
       inject: inject(config, context),
       storage: { cookies: [] },
     });
@@ -47,6 +53,14 @@ export async function turnstileToken(
     throw new Error(error || "the security check gave no answer");
   }
   return token;
+}
+
+// The app's web view says it is WebKit and names no browser, which is the tell
+// Mihon files off its own agent. Turnstile tokens are not tied to an agent, so
+// only the check's page is told this one.
+async function browserAgent(): Promise<string> {
+  const agent = await userAgent();
+  return /Safari\//.test(agent) ? agent : `${agent} Version/18.5 Safari/605.1.15`;
 }
 
 /** Whether the web view runs at all on this page, for the failure message. */
@@ -105,15 +119,12 @@ function inject(config: Protection, context: string): string {
         return;
       }
       try {
-        const id = api.render("#mdx-check", {
+        api.render("#mdx-check", {
           sitekey: ${JSON.stringify(config.siteKey)},
           action: ${JSON.stringify(config.action)},
           cData: ${JSON.stringify(context)},
-          execution: "execute",
+          theme: "dark",
           appearance: "interaction-only",
-          retry: "never",
-          "refresh-expired": "never",
-          "refresh-timeout": "never",
           callback: (token) => finish({ token }),
           "before-interactive-callback": () =>
             finish({ error: "the security check has to be done by hand" }),
@@ -124,7 +135,6 @@ function inject(config: Protection, context: string): string {
           "expired-callback": () => finish({ error: "the security check expired" }),
           "timeout-callback": () => finish({ error: "the security check timed out" }),
         });
-        api.execute(id);
       } catch (error) {
         finish({ error: String(error?.message ?? error) });
       }
