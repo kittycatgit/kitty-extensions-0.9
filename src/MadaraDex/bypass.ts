@@ -84,16 +84,6 @@ export function bypassCookies(): Record<string, string> {
   return { mdxr_age_v1: "1", ...loadBypass()?.cookies };
 }
 
-/** The kept cookies as the web view takes them. */
-export function storedCookies(): Cookie[] {
-  return Object.entries(bypassCookies()).map(([name, value]) => ({
-    name,
-    value,
-    domain: DOMAIN.replace("https://", ""),
-    path: "/",
-  }));
-}
-
 /** Keeps what a web view handed back without claiming a check was finished. */
 export function mergeCookies(cookies: Cookie[]): void {
   if (!cookies?.length) {

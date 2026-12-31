@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Copyright © 2026 kittycatgit */
 
-import { mergeCookies, storedCookies } from "./bypass";
+import { mergeCookies } from "./bypass";
 import type { Protection } from "./reader";
 
 const HOST_HTML =
@@ -24,11 +24,22 @@ export async function turnstileToken(
   config: Protection,
   context: string,
 ): Promise<string> {
-  const { result, storage } = await Application.executeInWebView({
-    source: { html: HOST_HTML, baseUrl: chapterUrl, loadCSS: false, loadImages: false },
-    inject: inject(config, context),
-    storage: { cookies: storedCookies() },
-  });
+  // No cookies are handed in: the web view already carries the site's own, and
+  // its __Host- ones cannot be rebuilt from a name, value and domain.
+  let answer;
+  try {
+    answer = await Application.executeInWebView({
+      source: { html: HOST_HTML, baseUrl: chapterUrl, loadCSS: false, loadImages: false },
+      inject: inject(config, context),
+      storage: { cookies: [] },
+    });
+  } catch (error) {
+    // Say whether the web view itself is unusable here or only this check is.
+    throw new Error(
+      `the app's web view refused the check: ${describe(error)} (a bare page ${await probe(chapterUrl)})`,
+    );
+  }
+  const { result, storage } = answer;
   mergeCookies(storage?.cookies ?? []);
 
   const { token, error } = (result ?? {}) as CheckResult;
@@ -36,6 +47,41 @@ export async function turnstileToken(
     throw new Error(error || "the security check gave no answer");
   }
   return token;
+}
+
+/** Whether the web view runs at all on this page, for the failure message. */
+async function probe(chapterUrl: string): Promise<string> {
+  try {
+    const { result } = await Application.executeInWebView({
+      source: { html: HOST_HTML, baseUrl: chapterUrl, loadCSS: false, loadImages: false },
+      inject: "return String(location.origin);",
+      storage: { cookies: [] },
+    });
+    return `loaded as ${String(result)}`;
+  } catch (error) {
+    return `failed too: ${describe(error)}`;
+  }
+}
+
+/** A native error says nothing through String(); dig out what it carries. */
+function describe(error: unknown): string {
+  if (error instanceof Error && error.message) {
+    return error.message;
+  }
+  const native = error as {
+    localizedDescription?: string;
+    description?: string;
+    message?: string;
+    domain?: string;
+    code?: number;
+  } | null;
+  return (
+    native?.localizedDescription ||
+    native?.message ||
+    native?.description ||
+    (native?.domain ? `${native.domain} ${native.code ?? ""}`.trim() : "") ||
+    String(error)
+  );
 }
 
 function inject(config: Protection, context: string): string {
