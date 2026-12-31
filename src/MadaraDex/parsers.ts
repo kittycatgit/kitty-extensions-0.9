@@ -23,11 +23,12 @@ function clean(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
-export function parseCards($: CheerioAPI): Card[] {
+export function parseCards($: CheerioAPI, scope?: string): Card[] {
   const cards: Card[] = [];
   const seen = new Set<string>();
+  const selector = scope ? `${scope} article.mdxr-card` : "article.mdxr-card";
 
-  for (const element of $("article.mdxr-card").toArray()) {
+  for (const element of $(selector).toArray()) {
     const card = $(element);
     const cover = card.find("a.mdxr-cover-link").first();
     const slug = lastSegment(cover.attr("href") ?? "");

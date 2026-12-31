@@ -60,6 +60,7 @@ class MadaraDexExtension implements ExtensionImpl<typeof pbconfig> {
     ignoreImages: true,
   });
   private readonly interceptor = new MadaraDexInterceptor("main", this.access);
+  private front?: { at: number; page: Promise<cheerio.CheerioAPI> };
 
   async initialise(): Promise<void> {
     this.cookieStorage.registerInterceptor();
@@ -143,7 +144,11 @@ class MadaraDexExtension implements ExtensionImpl<typeof pbconfig> {
       throw new Error(`Unknown section ${section.id}`);
     }
 
-    const { cards, next } = await this.browse([["order", home.order]], metadata);
+    // The front page carries the first screen of every row; paging falls back
+    // to the site's sorted index, which is slow enough to be worth avoiding.
+    const { cards, next } = metadata
+      ? await this.browse([["order", home.order]], metadata)
+      : { cards: parseCards(await this.frontPage(), home.shelf), next: { page: 2 } };
     const items = await Promise.all(
       cards.map(async (card): Promise<DiscoverSectionItem> => {
         const base = {
@@ -153,7 +158,12 @@ class MadaraDexExtension implements ExtensionImpl<typeof pbconfig> {
         };
         switch (home.type) {
           case DiscoverSectionType.featured:
-            return { type: "featuredCarouselItem", ...base, supertitle: card.chapterName };
+            // The front page's popular cards link the first chapter, not the newest.
+            return {
+              type: "featuredCarouselItem",
+              ...base,
+              supertitle: card.chapterName || (card.rating ? `⭐ ${card.rating}` : ""),
+            };
           case DiscoverSectionType.chapterUpdates:
             return {
               type: "chapterUpdatesCarouselItem",
@@ -267,6 +277,22 @@ class MadaraDexExtension implements ExtensionImpl<typeof pbconfig> {
       cards: parseCards($),
       next: hasNextPage($) ? { page: page + 1 } : { completed: true },
     };
+  }
+
+  /** The front page, shared by the rows that read their first screen from it. */
+  private async frontPage(): Promise<cheerio.CheerioAPI> {
+    const fresh = this.front && Date.now() - this.front.at < 60_000;
+    if (!fresh) {
+      const page = this.fetchPage(`${DOMAIN}/`);
+      this.front = { at: Date.now(), page };
+      // A failed load must not sit in the way of the next row.
+      page.catch(() => {
+        if (this.front?.page === page) {
+          this.front = undefined;
+        }
+      });
+    }
+    return await this.front!.page;
   }
 
   private async fetchGenres(): Promise<Tag[]> {

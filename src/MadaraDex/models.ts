@@ -55,41 +55,28 @@ export const SORTING_OPTIONS: SortingOption[] = [
 
 export const GENRES_SECTION = "genres";
 
+// The site's own front page, which answers in about two seconds; its sorted
+// index takes ten to twenty for the same rows, so that is kept for paging only.
 export const HOME_SECTIONS = [
   {
     id: "popular_week",
     title: "Popular This Week",
     order: "popular",
+    shelf: '[data-popularity-shelf="week"]',
     type: DiscoverSectionType.featured,
   },
   {
     id: "recently_updated",
     title: "Latest Updates",
     order: "latest",
+    shelf: "section.mdxr-shelf",
     type: DiscoverSectionType.chapterUpdates,
   },
   {
     id: "new_series",
     title: "New on MadaraDex",
     order: "new",
-    type: DiscoverSectionType.simpleCarousel,
-  },
-  {
-    id: "popular_day",
-    title: "Popular Today",
-    order: "popular_day",
-    type: DiscoverSectionType.simpleCarousel,
-  },
-  {
-    id: "popular_month",
-    title: "Popular This Month",
-    order: "popular_month",
-    type: DiscoverSectionType.simpleCarousel,
-  },
-  {
-    id: "most_popular",
-    title: "All-Time Popular",
-    order: "views",
+    shelf: "section.mdxr-new",
     type: DiscoverSectionType.simpleCarousel,
   },
 ];
