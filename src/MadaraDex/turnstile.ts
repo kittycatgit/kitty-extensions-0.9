@@ -4,18 +4,25 @@
 import { mergeCookies, userAgent } from "./bypass";
 import type { Protection } from "./reader";
 
-// The check scores the page it sits on, so the page is a real one: a language,
-// a title, a viewport and a box with a size, not an empty body.
-// The widget is rendered inside a real load of the chapter itself, not on a
-// page the app hands the view out of nowhere: same origin, so the frame is
-// ours to write into, but with the chapter's own navigation behind it.
+// The app's view has no size at all, so the frame holding the chapter is given
+// one in pixels rather than a share of nothing: the check runs in the frame's
+// window, and that window then has a viewport, a layout and a real load of the
+// chapter behind it.
+const FRAME_WIDTH = 412;
+const FRAME_HEIGHT = 915;
+
 const HOST_HTML =
   '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">' +
   '<meta name="viewport" content="width=device-width,initial-scale=1">' +
   "<title>Verify chapter access</title>" +
-  "<style>html,body{margin:0;height:100%}iframe{display:block;width:100%;" +
-  "height:100%;border:0}</style></head>" +
-  '<body><iframe id="mdx-frame"></iframe></body></html>';
+  `<style>html,body{margin:0;width:${FRAME_WIDTH}px;height:${FRAME_HEIGHT}px}` +
+  `iframe{display:block;width:${FRAME_WIDTH}px;height:${FRAME_HEIGHT}px;border:0}` +
+  "</style></head>" +
+  '<body><iframe id="mdx-frame" width="' +
+  FRAME_WIDTH +
+  '" height="' +
+  FRAME_HEIGHT +
+  '"></iframe></body></html>';
 
 const TIMEOUT_MS = 8_000;
 
@@ -29,12 +36,13 @@ interface CheckResult {
 }
 
 const BY_HAND =
-  "MadaraDex wants a security check done by hand, and the app's web view has " +
-  "no screen to show it on (it measures 0x0). Open the chapter in a browser.";
+  "MadaraDex wants this security check done by hand, and the app's web view " +
+  "has no screen to show it on. Open the chapter in a browser.";
 
-// Once the check has asked for a tap, every chapter does the same: say so at
-// once rather than making each one wait the check out.
+// Once the check has asked for a tap, the next chapters ask too: say so at
+// once rather than making each one wait the check out first.
 let askedAt = 0;
+const QUIET_MS = 60_000;
 
 /**
  * The site's own check, run in the app's web view. A tap cannot be waited for
@@ -47,7 +55,7 @@ export async function turnstileToken(
   config: Protection,
   context: string,
 ): Promise<string> {
-  if (askedAt && Date.now() - askedAt < 10 * 60 * 1000) {
+  if (askedAt && Date.now() - askedAt < QUIET_MS) {
     throw new Error(BY_HAND);
   }
 
@@ -143,6 +151,14 @@ function inject(config: Protection, context: string): string {
   // renders it with. Both documents are madaradex.org, so the frame is ours.
   return `return new Promise((resolve) => {
     const started = Date.now();
+    const frameSize = () => {
+      try {
+        const w = document.getElementById("mdx-frame").contentWindow;
+        return w.innerWidth + "x" + w.innerHeight + (w.document.hasFocus() ? "+focus" : "");
+      } catch (error) {
+        return "unreadable";
+      }
+    };
     let settled = false;
     let asked = false;
     let loaded = false;
@@ -150,6 +166,7 @@ function inject(config: Protection, context: string): string {
       "vis=" + document.visibilityState,
       "focus=" + document.hasFocus(),
       "size=" + window.innerWidth + "x" + window.innerHeight,
+      "frame=" + frameSize(),
       "dpr=" + (window.devicePixelRatio || 0),
       "chapter=" + (loaded ? "loaded" : "no"),
       "asked=" + asked,
@@ -177,6 +194,21 @@ function inject(config: Protection, context: string): string {
         finish({ error: "the chapter opened with nothing in it" });
         return;
       }
+      // The view never takes focus and nothing is ever tapped in it, and the
+      // check reads both off the window it runs in before it decides.
+      const win = frame.contentWindow;
+      try {
+        doc.hasFocus = () => true;
+        Object.defineProperty(doc, "visibilityState", { get: () => "visible", configurable: true });
+        Object.defineProperty(doc, "hidden", { get: () => false, configurable: true });
+        Object.defineProperty(win.navigator, "userActivation", {
+          get: () => ({ isActive: true, hasBeenActive: true }),
+          configurable: true,
+        });
+        win.dispatchEvent(new win.Event("focus"));
+        doc.dispatchEvent(new win.Event("visibilitychange"));
+      } catch (_) {}
+
       const holder = doc.createElement("div");
       holder.id = "mdx-check";
       holder.style.cssText = "position:fixed;left:16px;bottom:16px;z-index:2147483647;min-width:300px;min-height:65px";
