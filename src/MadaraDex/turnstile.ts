@@ -17,14 +17,24 @@ const HOST_HTML =
   "height:100%;border:0}</style></head>" +
   '<body><iframe id="mdx-frame"></iframe></body></html>';
 
-const TIMEOUT_MS = 12_000;
+const TIMEOUT_MS = 8_000;
 
 interface CheckResult {
   token?: string;
   error?: string;
+  /** Whether the check asked for a tap nobody can give here. */
+  asked?: boolean;
   /** What the check saw of the web view, for when it refuses. */
   saw?: string;
 }
+
+const BY_HAND =
+  "MadaraDex wants a security check done by hand, and the app's web view has " +
+  "no screen to show it on (it measures 0x0). Open the chapter in a browser.";
+
+// Once the check has asked for a tap, every chapter does the same: say so at
+// once rather than making each one wait the check out.
+let askedAt = 0;
 
 /**
  * The site's own check, run in the app's web view. A tap cannot be waited for
@@ -37,6 +47,10 @@ export async function turnstileToken(
   config: Protection,
   context: string,
 ): Promise<string> {
+  if (askedAt && Date.now() - askedAt < 10 * 60 * 1000) {
+    throw new Error(BY_HAND);
+  }
+
   let answer;
   try {
     answer = await Application.executeInWebView({
@@ -63,10 +77,15 @@ export async function turnstileToken(
   const { result, storage } = answer;
   mergeCookies(storage?.cookies ?? []);
 
-  const { token, error, saw } = (result ?? {}) as CheckResult;
+  const { token, error, asked, saw } = (result ?? {}) as CheckResult;
   if (!token) {
+    if (asked) {
+      askedAt = Date.now();
+      throw new Error(`${BY_HAND} [${saw ?? "saw nothing"}]`);
+    }
     throw new Error(`${error || "the security check gave no answer"} [${saw ?? "saw nothing"}]`);
   }
+  askedAt = 0;
   return token;
 }
 
@@ -140,7 +159,7 @@ function inject(config: Protection, context: string): string {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ saw: saw(), ...value });
+      resolve({ saw: saw(), asked, ...value });
     };
     const timer = setTimeout(() => finish({ error: "the security check did not settle on its own" }), ${TIMEOUT_MS});
 
