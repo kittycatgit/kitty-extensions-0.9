@@ -127,6 +127,14 @@ export function webViewCookies(stored: Cookie[]): Cookie[] {
   return [...byName.values()];
 }
 
+/** Throws away every cookie and check the extension has kept for the site. */
+export function forgetBypass(): void {
+  Application.setState(undefined, BYPASS_KEY);
+  Application.setState(undefined, REFUSAL_KEY);
+  Application.setState(undefined, SENT_KEY);
+  Application.setState(undefined, AGENT_KEY);
+}
+
 /** Keeps why the last chapter was refused, for the settings page. */
 export function noteRefusal(reason: string): void {
   Application.setState({ at: Date.now(), reason }, REFUSAL_KEY);

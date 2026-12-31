@@ -3,6 +3,7 @@
 
 import {
   AdvancedSearchForm,
+  ButtonRow,
   closureSelector,
   Form,
   InputRow,
@@ -15,7 +16,7 @@ import {
   type Tag,
 } from "@paperback/types";
 
-import { describeLastCheck } from "./bypass";
+import { describeLastCheck, forgetBypass } from "./bypass";
 import {
   MATCH_OPTIONS,
   NSFW_OPTIONS,
@@ -143,9 +144,24 @@ export class MadaraDexSettingsForm extends Form {
           }),
         ],
       ),
-      Section({ id: "check" }, [
-        LabelRow("lastCheck", { title: "Last bot check", subtitle: describeLastCheck() }),
-      ]),
+      Section(
+        {
+          id: "check",
+          footer:
+            "Forgetting makes the source start over: it learns the app's web view again " +
+            "and earns a fresh clearance the next time a chapter asks for one.",
+        },
+        [
+          LabelRow("lastCheck", { title: "Last bot check", subtitle: describeLastCheck() }),
+          ButtonRow("forget", {
+            title: "Forget saved cookies and checks",
+            onSelect: closureSelector(this, "forget", async () => {
+              forgetBypass();
+              this.reloadForm();
+            }),
+          }),
+        ],
+      ),
     ];
   }
 }

@@ -305,7 +305,17 @@ class MadaraDexExtension implements ExtensionImpl<typeof pbconfig> {
   private async fetchPage(url: string, allowMissing = false): Promise<cheerio.CheerioAPI> {
     const [response, buffer] = await Application.scheduleRequest({ url, method: "GET" });
     if (response.status !== 200 && !(allowMissing && response.status === 404)) {
-      throw new Error(`Request failed with status ${response.status}: ${url}`);
+      // Say who refused and what they said; a bare status names neither.
+      const said = Application.arrayBufferToUTF8String(buffer)
+        .replace(/<(script|style)[\s\S]*?<\/\1>/gi, " ")
+        .replace(/<[^>]*>/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 160);
+      const server = response.headers?.["server"] ?? response.headers?.["Server"] ?? "unnamed";
+      throw new Error(
+        `Request failed with status ${response.status}: ${url} - ${server} said: ${said || "nothing"}`,
+      );
     }
     return cheerio.load(Application.arrayBufferToUTF8String(buffer));
   }
