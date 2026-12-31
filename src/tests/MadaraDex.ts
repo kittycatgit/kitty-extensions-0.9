@@ -1,8 +1,11 @@
 /* eslint-disable @typescript-eslint/no-unused-expressions */
 import { type TestLogger } from "@paperback/types";
 import { expect } from "chai";
+import * as cheerio from "cheerio";
 
 import { MadaraDex } from "../MadaraDex/main.js";
+import { DOMAIN } from "../MadaraDex/models.js";
+import { parseChapterClaim, parseProtection } from "../MadaraDex/parsers.js";
 import sourceInfo from "../MadaraDex/pbconfig.js";
 import { TestSuite, registerDefaultTests } from "./suite.js";
 
@@ -44,6 +47,25 @@ export async function runTests(logger: TestLogger) {
     expect(chapters.length).to.be.greaterThan(160);
     expect(new Set(chapters.map((chapter) => chapter.chapterId)).size).to.equal(chapters.length);
     expect(chapters.every((chapter) => chapter.publishDate)).to.be.true;
+  });
+
+  suite.test("the reader still protects its images the way the extension reads them", async () => {
+    const manga = await MadaraDex.getMangaDetails(SERIES);
+    const chapters = await MadaraDex.getChapters(manga);
+    const slug = Application.getState(SERIES) as string;
+    const url = `${DOMAIN}/title/${slug}/${chapters[0]!.chapterId}/`;
+
+    const [response, buffer] = await Application.scheduleRequest({ url, method: "GET" });
+    expect(response.status, url).to.equal(200);
+    const $ = cheerio.load(Application.arrayBufferToUTF8String(buffer));
+
+    const config = parseProtection($);
+    expect(config, "protection config").to.not.be.undefined;
+    expect(config!.scheme, "image scheme").to.equal(8);
+    expect(config!.configured, "images turned on").to.be.true;
+    expect(config!.siteKey, "check site key").to.match(/^0x[A-Za-z0-9_-]+$/);
+    expect(config!.imagePrefix).to.equal("/mdx-reader-image/");
+    expect(parseChapterClaim($), "chapter claim").to.not.equal("");
   });
 
   // Opening a chapter needs the app's web view, which this harness does not have.

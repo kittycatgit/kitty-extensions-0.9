@@ -11,6 +11,7 @@ import {
 import type { CheerioAPI } from "cheerio";
 
 import { DOMAIN, type Card } from "./models";
+import type { Protection } from "./reader";
 
 const PLACEHOLDER = `${DOMAIN}/wp-content/themes/madaradex-reader/assets/logo.png`;
 
@@ -188,4 +189,25 @@ export function parsePlainPages($: CheerioAPI): string[] {
 
 export function parseChapterClaim($: CheerioAPI): string {
   return $("img[data-mdx-chapter-claim]").first().attr("data-mdx-chapter-claim") ?? "";
+}
+
+export function parseProtection($: CheerioAPI): Protection | undefined {
+  const script = $("#madaradex-core-image-protection-js-extra").text();
+  const json = /mdxImageProtection\s*=\s*(\{[\s\S]*?\})\s*;/.exec(script)?.[1];
+  if (!json) {
+    return undefined;
+  }
+
+  const config = JSON.parse(json) as Record<string, string>;
+  if (!config["refreshUrl"] || !config["imagePrefix"] || !config["siteKey"]) {
+    return undefined;
+  }
+  return {
+    refreshUrl: config["refreshUrl"],
+    imagePrefix: config["imagePrefix"],
+    siteKey: config["siteKey"],
+    action: config["action"] ?? "",
+    scheme: Number(config["scheme"]),
+    configured: config["configured"] === "1",
+  };
 }

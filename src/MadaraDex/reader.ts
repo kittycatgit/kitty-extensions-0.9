@@ -1,127 +1,337 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Copyright © 2026 kittycatgit */
 
-import { p256 } from "@noble/curves/nist.js";
+import type { Response } from "@paperback/types";
+import type { CheerioAPI } from "cheerio";
 
 import { checkRequired } from "./bypass";
-import { DOMAIN } from "./models";
+import { ReaderKeys, aesGcmDecrypt, fromBase64, sha256Base64url } from "./crypto";
+import { DOMAIN, pageHandle } from "./models";
+import { parseChapterClaim, parseProtection } from "./parsers";
+import { turnstileToken } from "./turnstile";
 
-const ACCESS_URL = `${DOMAIN}/mdx-reader-access/`;
-const IMAGE_PREFIX = "/mdx-reader-image/";
+export const CIPHER_PREFIX = "/mdx-reader-cipher/v1/";
+
+const ACCESS_LABEL = "reader-document-challenge-v1";
+const PROOF_LABEL = "reader-cipher-key-v1";
+const IV_SIZE = 12;
+// By the first byte of the decrypted image.
+const IMAGE_TYPES = ["", "avif", "gif", "jpeg", "png", "webp"];
+
+export interface Protection {
+  refreshUrl: string;
+  imagePrefix: string;
+  siteKey: string;
+  action: string;
+  scheme: number;
+  configured: boolean;
+}
+
+interface AccessData {
+  code?: string;
+  challenge?: string;
+  turnstileRequired?: boolean;
+  retryChallenge?: boolean;
+  grant?: string;
+  scheme?: number | string;
+  serverTime?: number;
+  expiresAt?: number;
+  pages?: [path: string, ticket: string][];
+  cipher?: { revision: string; revisionProof: string; tickets: string[] };
+}
 
 interface AccessReply {
-  success?: boolean;
-  data?: {
-    code?: string;
-    challenge?: string;
-    turnstileRequired?: boolean;
-    grant?: string;
-    serverTime?: number;
-    pages?: [path: string, ticket: string][];
-  };
+  status: number;
+  success: boolean;
+  data?: AccessData;
 }
 
-interface ImageAccess {
-  grant: string;
+interface GrantPage {
+  path: string;
   ticket: string;
-  clockOffset: number;
+  asset: string;
 }
 
-const BASE64URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+/** One chapter's signed access: a page list, a cache revision and a deadline. */
+class Grant {
+  readonly token: string;
+  readonly id: string;
+  readonly pages: GrantPage[];
+  readonly revisionProof: string;
+  private readonly serverTime: number;
+  private readonly expiresAt: number;
+  private readonly received = Date.now();
 
-function base64url(bytes: Uint8Array): string {
-  let out = "";
-  for (let i = 0; i < bytes.length; i += 3) {
-    const chunk = (bytes[i]! << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0);
-    const digits = Math.min(bytes.length - i, 3) + 1;
-    for (let d = 0; d < digits; d++) {
-      out += BASE64URL[(chunk >> (18 - 6 * d)) & 63];
+  constructor(config: Protection, data: AccessData) {
+    const { grant, serverTime, expiresAt, pages, cipher } = data;
+    if (!grant || !serverTime || !expiresAt || !pages?.length || !cipher) {
+      throw new Error("MadaraDex granted no images for this chapter");
     }
-  }
-  return out;
-}
+    if (cipher.tickets?.length !== pages.length) {
+      throw new Error("MadaraDex sent a page list its image keys do not cover");
+    }
 
-// DER header of an uncompressed P-256 public key.
-const SPKI_HEADER = [
-  0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a,
-  0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
-];
+    this.token = grant;
+    this.id = grant.split(".")[1] ?? "";
+    this.revisionProof = cipher.revisionProof;
+    this.serverTime = serverTime;
+    this.expiresAt = expiresAt;
+    this.pages = pages.map(([path, ticket], index) => {
+      if (!path?.startsWith(config.imagePrefix) || !ticket) {
+        throw new Error("MadaraDex sent a page list the extension does not understand");
+      }
+      return { path, ticket, asset: `${cipher.revision}.${cipher.tickets[index]}` };
+    });
+  }
+
+  /** The site's clock, which every proof is timed against. */
+  get now(): number {
+    return this.serverTime + (Date.now() - this.received) / 1000;
+  }
+
+  get expired(): boolean {
+    return this.now >= this.expiresAt - 10;
+  }
+
+  page(index: number): GrantPage {
+    const page = this.pages[index];
+    if (!page) {
+      throw new Error(`MadaraDex did not grant page ${index + 1} of this chapter`);
+    }
+    return page;
+  }
+}
 
 /**
- * Asks the site for a chapter's images. The site decides whether a check is
- * needed; when it is, the reader completes it from the app's own banner.
+ * Asks the site for a chapter's images: one signed grant for the chapter, then
+ * an encrypted image and its own key for every page.
  */
 export class ChapterAccess {
-  private keys?: { publicKey: string; secretKey: Uint8Array };
-  private readonly images = new Map<string, ImageAccess>();
+  private readonly keys = new ReaderKeys();
+  private readonly loadPage: (url: string) => Promise<CheerioAPI>;
+  private readonly grants = new Map<string, Grant>();
+  private readonly renewals = new Map<string, Promise<Grant>>();
+  private readonly targets = new Map<string, { chapterUrl: string; index: number; grant: Grant }>();
 
-  async open(claim: string, chapterUrl: string): Promise<string[]> {
-    const begin = await this.request(claim, chapterUrl, {
-      reader_step: "challenge",
-      manual_verification: "0",
-    });
-    const { challenge, turnstileRequired } = begin.data ?? {};
-    if (!challenge || turnstileRequired !== false) {
-      throw await checkRequired(chapterUrl, "a new check is required");
-    }
-
-    const result = await this.request(claim, chapterUrl, {
-      reader_step: "grant",
-      chapter_challenge: challenge,
-      reader_signature: this.sign(
-        ["reader-document-challenge-v1", DOMAIN, claim, challenge].join("|"),
-      ),
-      "cf-turnstile-response": "",
-    });
-    const { grant, serverTime, pages } = result.data ?? {};
-    if (!grant || !serverTime || !pages?.length) {
-      throw await checkRequired(chapterUrl, "no images were granted");
-    }
-
-    const clockOffset = serverTime - Date.now() / 1000;
-    return pages.map(([path, ticket]) => {
-      this.images.set(path, { grant, ticket, clockOffset });
-      return DOMAIN + path;
-    });
+  constructor(loadPage: (url: string) => Promise<CheerioAPI>) {
+    this.loadPage = loadPage;
   }
 
-  /** Headers for one page image, or nothing when the URL is not one of ours. */
-  imageHeaders(url: string): Record<string, string> {
-    const path = url.startsWith(DOMAIN + IMAGE_PREFIX) ? url.slice(DOMAIN.length) : "";
-    const image = this.images.get(path);
-    if (!image) {
-      return {};
+  /** Opens a chapter, running the site's check when it asks for one. */
+  async open(chapterUrl: string, config: Protection, claim: string): Promise<string[]> {
+    const grant = await this.authorize(chapterUrl, config, claim, true);
+    return grant.pages.map((_, index) => pageHandle(chapterUrl, index));
+  }
+
+  /** Where the app fetches a page from: the encrypted image for the live grant. */
+  async cipherTarget(
+    chapterUrl: string,
+    index: number,
+  ): Promise<{ url: string; headers: Record<string, string> }> {
+    const grant = await this.grantFor(chapterUrl);
+    const url = cipherUrl(grant.page(index));
+    this.targets.set(url, { chapterUrl, index, grant });
+    return { url, headers: readerHeaders(chapterUrl) };
+  }
+
+  /** Turns an encrypted page into the image itself. */
+  async decrypt(url: string, response: Response, data: ArrayBuffer): Promise<ArrayBuffer> {
+    const target = this.targets.get(url);
+    if (!target) {
+      throw new Error("MadaraDex page arrived without a grant to open it with");
+    }
+    this.targets.delete(url);
+    const { chapterUrl, index, grant } = target;
+
+    // The key has to come from the grant the encrypted page was fetched for.
+    const key = await this.imageKey(grant, chapterUrl, index);
+    if (key) {
+      return decryptImage(encrypted(response, data), key);
     }
 
-    const { grant, ticket, clockOffset } = image;
-    const timestamp = String(Math.floor(Date.now() / 1000 + clockOffset));
+    // A refused proof means the grant is spent: take a new one and fetch again.
+    const renewed = await this.renew(chapterUrl, grant);
+    const page = renewed.page(index);
+    const [cipherResponse, cipherData] = await Application.scheduleRequest({
+      url: cipherUrl(page),
+      method: "GET",
+      headers: readerHeaders(chapterUrl),
+    });
+    const renewedKey = await this.imageKey(renewed, chapterUrl, index);
+    if (!renewedKey) {
+      throw new Error("MadaraDex refused the key for this page twice");
+    }
+    return decryptImage(encrypted(cipherResponse, cipherData), renewedKey);
+  }
+
+  private async grantFor(chapterUrl: string): Promise<Grant> {
+    const grant = this.grants.get(chapterUrl);
+    if (grant && !grant.expired) {
+      return grant;
+    }
+    return await this.renew(chapterUrl, grant);
+  }
+
+  /** One renewal at a time per chapter, however many pages are waiting on it. */
+  private async renew(chapterUrl: string, rejected: Grant | undefined): Promise<Grant> {
+    const current = this.grants.get(chapterUrl);
+    if (current && current !== rejected && !current.expired) {
+      return current;
+    }
+
+    const running = this.renewals.get(chapterUrl);
+    if (running) {
+      return await running;
+    }
+
+    const renewal = (async () => {
+      const $ = await this.loadPage(chapterUrl);
+      const config = parseProtection($);
+      const claim = parseChapterClaim($);
+      if (!config || !claim) {
+        throw new Error("MadaraDex no longer offers this chapter's images");
+      }
+      // The web view cannot be opened from an interceptor, so a check here has
+      // to be run by opening the chapter again.
+      return await this.authorize(chapterUrl, config, claim, false);
+    })().finally(() => this.renewals.delete(chapterUrl));
+
+    this.renewals.set(chapterUrl, renewal);
+    return await renewal;
+  }
+
+  private async authorize(
+    chapterUrl: string,
+    config: Protection,
+    claim: string,
+    allowCheck: boolean,
+  ): Promise<Grant> {
+    if (!config.configured) {
+      throw new Error("MadaraDex has chapter images turned off right now");
+    }
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const begin = await this.request(config, claim, chapterUrl, {
+        reader_step: "challenge",
+        manual_verification: attempt > 0 ? "1" : "0",
+      });
+      const challenge = begin.data?.challenge;
+      const turnstileRequired = begin.data?.turnstileRequired;
+      if (!begin.success || !challenge || typeof turnstileRequired !== "boolean") {
+        throw await checkRequired(chapterUrl, `the challenge step answered ${begin.status}`);
+      }
+
+      const signature = this.keys.sign([ACCESS_LABEL, DOMAIN, claim, challenge].join("|"));
+      let token = "";
+      if (turnstileRequired) {
+        if (!allowCheck) {
+          throw new Error("MadaraDex wants a new security check: open this chapter again");
+        }
+        token = await this.check(chapterUrl, config, signature);
+      }
+
+      const reply = await this.request(config, claim, chapterUrl, {
+        reader_step: "grant",
+        chapter_challenge: challenge,
+        reader_signature: signature,
+        "cf-turnstile-response": token,
+      });
+      if (attempt === 0 && reply.status === 403 && reply.data?.retryChallenge) {
+        continue;
+      }
+      if (!reply.success) {
+        throw await checkRequired(chapterUrl, `the grant step answered ${reply.status}`);
+      }
+      if (Number(reply.data?.scheme) !== config.scheme) {
+        throw new Error(
+          `MadaraDex serves its images as scheme ${reply.data?.scheme} now, the extension reads ${config.scheme}`,
+        );
+      }
+
+      const grant = new Grant(config, reply.data ?? {});
+      this.grants.set(chapterUrl, grant);
+      return grant;
+    }
+
+    throw await checkRequired(chapterUrl, "the site asked for a new challenge twice");
+  }
+
+  private async check(chapterUrl: string, config: Protection, signature: string): Promise<string> {
+    const context = sha256Base64url(signature);
+    try {
+      return await turnstileToken(chapterUrl, config, context);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw await checkRequired(chapterUrl, reason);
+    }
+  }
+
+  /** The key for one page, or nothing when the site refuses the proof. */
+  private async imageKey(
+    grant: Grant,
+    chapterUrl: string,
+    index: number,
+  ): Promise<Uint8Array | undefined> {
+    const page = grant.page(index);
+    const timestamp = String(Math.floor(grant.now));
     const nonce = Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) =>
       byte.toString(16).padStart(2, "0"),
     ).join("");
-    const signature = this.sign(
-      ["reader-image-v1", grant.split(".")[1], timestamp, nonce, path].join("|"),
-    );
+    const proof = [
+      timestamp,
+      nonce,
+      page.ticket,
+      this.keys.sign([PROOF_LABEL, grant.id, timestamp, nonce, page.path, page.asset].join("|")),
+    ].join(".");
 
-    return {
-      "x-mdx-reader-grant": grant,
-      "x-mdx-reader-proof": [timestamp, nonce, ticket, signature].join("."),
-    };
+    const [response, data] = await Application.scheduleRequest({
+      url: DOMAIN + page.path,
+      method: "POST",
+      headers: {
+        ...readerHeaders(chapterUrl),
+        "x-mdx-reader-grant": grant.token,
+        "x-mdx-reader-proof": proof,
+        "x-mdx-cipher-asset": page.asset,
+        "x-mdx-cipher-revision": grant.revisionProof,
+      },
+      body: "",
+    });
+
+    if (response.status === 403) {
+      return undefined;
+    }
+    if (response.status === 429) {
+      throw new Error("MadaraDex is limiting page requests. Wait a minute and try again.");
+    }
+    if (response.status !== 200 || header(response, "x-mdx-cipher-key") !== "1") {
+      throw new Error(`MadaraDex answered ${response.status} for page ${index + 1}'s key`);
+    }
+
+    const key = fromBase64(Application.arrayBufferToUTF8String(data).trim());
+    if (key.length !== 32) {
+      throw new Error(`MadaraDex sent a ${key.length} byte key for page ${index + 1}`);
+    }
+    return key;
   }
 
   private async request(
+    config: Protection,
     claim: string,
     chapterUrl: string,
     fields: Record<string, string>,
   ): Promise<AccessReply> {
-    const { publicKey } = this.readerKeys();
-    const form = { chapter_claim: claim, reader_public_key: publicKey, ...fields };
+    const form = {
+      chapter_claim: claim,
+      reader_public_key: this.keys.publicKey,
+      ...fields,
+    };
     const [response, buffer] = await Application.scheduleRequest({
-      url: ACCESS_URL,
+      url: config.refreshUrl,
       method: "POST",
       headers: {
+        ...readerHeaders(chapterUrl),
         "content-type": "application/x-www-form-urlencoded;charset=UTF-8",
         origin: DOMAIN,
-        referer: chapterUrl,
       },
       body: Object.entries(form)
         .map(([name, value]) => `${name}=${encodeURIComponent(value)}`)
@@ -133,9 +343,9 @@ export class ChapterAccess {
     }
 
     const body = Application.arrayBufferToUTF8String(buffer);
-    let reply: AccessReply | undefined;
+    let reply: { success?: boolean; data?: AccessData } | undefined;
     try {
-      reply = JSON.parse(body) as AccessReply;
+      reply = JSON.parse(body) as { success?: boolean; data?: AccessData };
     } catch {
       // A refusal comes back as an HTML page.
     }
@@ -143,8 +353,7 @@ export class ChapterAccess {
     if (reply?.data?.code === "browser_required" || reply?.data?.code === "restricted") {
       throw new Error("MadaraDex does not allow chapter images on this connection or app.");
     }
-    if (!reply?.success) {
-      const step = fields["reader_step"];
+    if (!reply) {
       // Say what the answer was, so a firewall page and the site's own refusal read apart.
       const said = body
         .replace(/<(script|style)[\s\S]*?<\/\1>/gi, " ")
@@ -155,24 +364,51 @@ export class ChapterAccess {
       const kind = response.headers?.["content-type"] ?? "no content type";
       throw await checkRequired(
         chapterUrl,
-        `${step} answered ${response.status}, ${kind}: ${said || "empty body"}`,
+        `${fields["reader_step"]} answered ${response.status}, ${kind}: ${said || "empty body"}`,
       );
     }
-    return reply;
-  }
 
-  // The app's own crypto.subtle has no ECDSA.
-  private readerKeys(): { publicKey: string; secretKey: Uint8Array } {
-    if (!this.keys) {
-      const { secretKey } = p256.keygen();
-      const point = p256.getPublicKey(secretKey, false);
-      this.keys = { publicKey: base64url(new Uint8Array([...SPKI_HEADER, ...point])), secretKey };
-    }
-    return this.keys;
+    return { status: response.status, success: reply.success === true, data: reply.data };
   }
+}
 
-  private sign(message: string): string {
-    const { secretKey } = this.readerKeys();
-    return base64url(p256.sign(new TextEncoder().encode(message), secretKey, { format: "der" }));
+function cipherUrl(page: GrantPage): string {
+  // The prefix is the site's own, the rest of the path names the cached image.
+  return `${DOMAIN}${CIPHER_PREFIX}${page.path.replace(/^\/mdx-reader-image\//, "")}?mdx_asset=${page.asset}`;
+}
+
+/** The reader's own fetches; the site refuses them in cors mode. */
+function readerHeaders(chapterUrl: string): Record<string, string> {
+  return {
+    accept: "*/*",
+    referer: chapterUrl,
+    "sec-fetch-dest": "empty",
+    "sec-fetch-mode": "same-origin",
+    "sec-fetch-site": "same-origin",
+  };
+}
+
+function encrypted(response: Response, data: ArrayBuffer): Uint8Array {
+  if (response.status !== 200 || header(response, "x-mdx-cipher-image") !== "1") {
+    throw new Error(`MadaraDex answered ${response.status} for an encrypted page`);
   }
+  const bytes = new Uint8Array(data);
+  if (bytes.length <= IV_SIZE + 17) {
+    throw new Error("MadaraDex sent an encrypted page with nothing in it");
+  }
+  return bytes;
+}
+
+function decryptImage(bytes: Uint8Array, key: Uint8Array): ArrayBuffer {
+  const plain = aesGcmDecrypt(key, bytes.subarray(0, IV_SIZE), bytes.subarray(IV_SIZE));
+  if (!IMAGE_TYPES[plain[0] ?? 0]) {
+    throw new Error("MadaraDex sent a page in a format the extension does not know");
+  }
+  return plain.slice(1).buffer as ArrayBuffer;
+}
+
+function header(response: Response, name: string): string {
+  const headers = response.headers ?? {};
+  const key = Object.keys(headers).find((candidate) => candidate.toLowerCase() === name);
+  return key ? headers[key]!.trim() : "";
 }

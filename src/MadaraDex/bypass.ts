@@ -80,7 +80,39 @@ export function noteSent(cookieNames: string[], agent: string): void {
 }
 
 export function bypassCookies(): Record<string, string> {
-  return loadBypass()?.cookies ?? {};
+  // The age gate hides chapter images until it is answered.
+  return { mdxr_age_v1: "1", ...loadBypass()?.cookies };
+}
+
+/** The kept cookies as the web view takes them. */
+export function storedCookies(): Cookie[] {
+  return Object.entries(bypassCookies()).map(([name, value]) => ({
+    name,
+    value,
+    domain: DOMAIN.replace("https://", ""),
+    path: "/",
+  }));
+}
+
+/** Keeps what a web view handed back without claiming a check was finished. */
+export function mergeCookies(cookies: Cookie[]): void {
+  if (!cookies?.length) {
+    return;
+  }
+  const previous = loadBypass();
+  const kept: Record<string, string> = { ...previous?.cookies };
+  for (const cookie of cookies) {
+    kept[cookie.name] = cookie.value ?? "";
+  }
+  Application.setState(
+    {
+      completedAt: previous?.completedAt ?? 0,
+      reported: previous?.reported ?? true,
+      cookies: kept,
+      storageKeys: previous?.storageKeys ?? [],
+    },
+    BYPASS_KEY,
+  );
 }
 
 /** The banner, or a plain error when the reader finished a check moments ago. */

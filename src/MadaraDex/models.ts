@@ -122,3 +122,16 @@ export const MATCH_OPTIONS = [
   { id: "all", title: "All selected" },
   { id: "any", title: "Any selected" },
 ];
+
+// A page the app asks for by chapter and number; the interceptor turns it into
+// the encrypted image the live grant points at.
+const PAGE_HANDLE = /^(https:\/\/madaradex\.org\/title\/[^?#]+\/)\?mdxr_page=(\d+)$/;
+
+export function pageHandle(chapterUrl: string, index: number): string {
+  return `${chapterUrl}?mdxr_page=${index}`;
+}
+
+export function parsePageHandle(url: string): { chapterUrl: string; index: number } | undefined {
+  const match = PAGE_HANDLE.exec(url);
+  return match ? { chapterUrl: match[1]!, index: Number(match[2]) } : undefined;
+}

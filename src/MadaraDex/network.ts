@@ -4,8 +4,8 @@
 import { PaperbackInterceptor, type Request, type Response } from "@paperback/types";
 
 import { bypassCookies, checkRequired, noteSent, userAgent } from "./bypass";
-import { DOMAIN } from "./models";
-import type { ChapterAccess } from "./reader";
+import { DOMAIN, parsePageHandle } from "./models";
+import { CIPHER_PREFIX, type ChapterAccess } from "./reader";
 
 const CHAPTER_URL = /\/title\/[^/?#]+\/[^/?#]+/;
 
@@ -22,7 +22,6 @@ export class MadaraDexInterceptor extends PaperbackInterceptor {
       referer: `${DOMAIN}/`,
       ...request.headers,
       "user-agent": await userAgent(),
-      ...this.access.imageHeaders(request.url),
     };
     if (request.url.startsWith(`${DOMAIN}/`)) {
       request.cookies = { ...bypassCookies(), ...request.cookies };
@@ -30,6 +29,16 @@ export class MadaraDexInterceptor extends PaperbackInterceptor {
     if (request.url.includes("/mdx-reader-access/")) {
       noteSent(Object.keys(request.cookies ?? {}), request.headers["user-agent"] ?? "");
     }
+
+    // A page the reader asked for: send it to the encrypted image instead.
+    const handle = parsePageHandle(request.url);
+    if (handle) {
+      const target = await this.access.cipherTarget(handle.chapterUrl, handle.index);
+      request.url = target.url;
+      request.method = "GET";
+      request.headers = { ...request.headers, ...target.headers };
+    }
+
     return request;
   }
 
@@ -45,6 +54,11 @@ export class MadaraDexInterceptor extends PaperbackInterceptor {
       const path = request.url.slice(DOMAIN.length).split("?")[0];
       throw await checkRequired(chapter ?? DOMAIN, `Cloudflare challenge on ${path}`);
     }
+
+    if (request.url.startsWith(DOMAIN + CIPHER_PREFIX)) {
+      return await this.access.decrypt(request.url, response, data);
+    }
+
     return data;
   }
 }

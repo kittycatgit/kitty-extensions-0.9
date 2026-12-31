@@ -45,13 +45,14 @@ import {
   parseMangaDetails,
   parsePlainPages,
   parsePostId,
+  parseProtection,
   parseSlug,
 } from "./parsers";
 import type pbconfig from "./pbconfig";
 import { ChapterAccess } from "./reader";
 
 class MadaraDexExtension implements ExtensionImpl<typeof pbconfig> {
-  private readonly access = new ChapterAccess();
+  private readonly access = new ChapterAccess((url) => this.fetchPage(url));
   private readonly cookieStorage = new CookieStorageInterceptor({ storage: "stateManager" });
   private readonly rateLimiter = new BasicRateLimiter("ratelimiter", {
     numberOfRequests: 10,
@@ -103,12 +104,13 @@ class MadaraDexExtension implements ExtensionImpl<typeof pbconfig> {
 
     let pages = parsePlainPages($);
     if (pages.length === 0) {
+      const config = parseProtection($);
       const claim = parseChapterClaim($);
-      if (!claim) {
+      if (!config || !claim) {
         throw new Error(`No pages found for ${chapter.chapterId}`);
       }
       await learnUserAgent();
-      pages = await this.access.open(claim, url);
+      pages = await this.access.open(url, config, claim);
     }
 
     return { id: chapter.chapterId, mangaId, pages };
