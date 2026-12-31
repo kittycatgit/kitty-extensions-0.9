@@ -112,6 +112,7 @@ export class ChapterAccess {
   private readonly cookiesFor: (url: string) => Cookie[];
   private readonly grants = new Map<string, Grant>();
   private readonly renewals = new Map<string, Promise<Grant>>();
+  private lastRefusal: string | undefined;
 
   constructor(
     loadPage: (url: string) => Promise<CheerioAPI>,
@@ -138,7 +139,9 @@ export class ChapterAccess {
     const renewed = await this.renew(chapterUrl, grant);
     const second = await this.fetchPage(renewed, chapterUrl, index);
     if (!second) {
-      throw new Error("MadaraDex refused the key for this page twice");
+      throw new Error(
+        `MadaraDex refused the key for page ${index + 1} twice: ${this.lastRefusal ?? "no reason given"}`,
+      );
     }
     return second;
   }
@@ -153,7 +156,8 @@ export class ChapterAccess {
       method: "GET",
       headers: readerHeaders(chapterUrl),
     });
-    const key = await this.imageKey(grant, chapterUrl, index);
+    const { key, said } = await this.imageKey(grant, chapterUrl, index);
+    this.lastRefusal = said;
     return key ? decryptImage(encrypted(response, data), key) : undefined;
   }
 
@@ -266,12 +270,12 @@ export class ChapterAccess {
     }
   }
 
-  /** The key for one page, or nothing when the site refuses the proof. */
+  /** The key for one page, or what the site said when it refused the proof. */
   private async imageKey(
     grant: Grant,
     chapterUrl: string,
     index: number,
-  ): Promise<Uint8Array | undefined> {
+  ): Promise<{ key?: Uint8Array; said?: string }> {
     const page = grant.page(index);
     const timestamp = String(Math.floor(grant.now));
     const nonce = Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) =>
@@ -294,11 +298,19 @@ export class ChapterAccess {
         "x-mdx-cipher-asset": page.asset,
         "x-mdx-cipher-revision": grant.revisionProof,
       },
-      body: "",
+      // No body at all, the way the site asks: an empty one is still a body,
+      // and it carries a content type the site never sends here.
     });
 
     if (response.status === 403) {
-      return undefined;
+      // Say which layer refused: the edge answers HTML, the site answers JSON.
+      const said = Application.arrayBufferToUTF8String(data)
+        .replace(/<(script|style)[\s\S]*?<\/\1>/gi, " ")
+        .replace(/<[^>]*>/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 120);
+      return { said: `403 ${said || "with an empty body"}` };
     }
     if (response.status === 429) {
       throw new Error("MadaraDex is limiting page requests. Wait a minute and try again.");
@@ -311,7 +323,7 @@ export class ChapterAccess {
     if (key.length !== 32) {
       throw new Error(`MadaraDex sent a ${key.length} byte key for page ${index + 1}`);
     }
-    return key;
+    return { key };
   }
 
   private async request(
